@@ -1,0 +1,12 @@
+venv/
+.venv/
+.git/
+.gitignore
+.env
+*.db
+*.db-journal
+data/
+__pycache__/
+*.pyc
+.DS_Store
+run_check.py

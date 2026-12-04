@@ -1,0 +1,13 @@
+services:
+  aegis-monitor:
+    build: .
+    container_name: aegis-monitor
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - DB_PATH=/app/data/aegis_monitor.db
+    volumes:
+      - ./data:/app/data
