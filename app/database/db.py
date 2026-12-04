@@ -11,6 +11,11 @@ from typing import Any, Iterator, Optional
 _db_path: str = "aegis_monitor.db"
 
 
+def get_db_path() -> str:
+    """Return the currently configured SQLite database file path."""
+    return _db_path
+
+
 def _normalize_url(url: str) -> str:
     cleaned = url.strip()
     if not cleaned:
@@ -144,6 +149,100 @@ def get_target_by_id(target_id: int) -> Optional[dict[str, Any]]:
         return dict(row) if row else None
 
 
+def get_target_by_url(url: str) -> Optional[dict[str, Any]]:
+    """Fetch a single target row by normalized URL, or None if not found."""
+    normalized_url = _normalize_url(url)
+    with _get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM targets WHERE url = ?",
+            (normalized_url,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_targets_with_latest_scan() -> list[dict[str, Any]]:
+    """Return all targets paired with summary fields from their most recent scan_run."""
+    with _get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                t.id,
+                t.name,
+                t.url,
+                t.check_interval_hours,
+                t.is_active,
+                t.created_at,
+                s.id AS latest_scan_id,
+                s.scanned_at,
+                s.is_up,
+                s.status_code,
+                s.response_time_ms,
+                s.ssl_days_left,
+                s.missing_headers_count,
+                s.cors_severity,
+                s.exposed_paths_count
+            FROM targets t
+            LEFT JOIN scan_runs s
+              ON s.id = (
+                  SELECT sr.id
+                  FROM scan_runs sr
+                  WHERE sr.target_id = t.id
+                  ORDER BY sr.scanned_at DESC, sr.id DESC
+                  LIMIT 1
+              )
+            ORDER BY t.id ASC
+            """
+        ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            if item["latest_scan_id"] is not None:
+                item["latest_scan"] = {
+                    "id": item["latest_scan_id"],
+                    "scanned_at": item["scanned_at"],
+                    "is_up": item["is_up"],
+                    "status_code": item["status_code"],
+                    "response_time_ms": item["response_time_ms"],
+                    "ssl_days_left": item["ssl_days_left"],
+                    "missing_headers_count": item["missing_headers_count"],
+                    "cors_severity": item["cors_severity"],
+                    "exposed_paths_count": item["exposed_paths_count"],
+                }
+            else:
+                item["latest_scan"] = None
+            results.append(item)
+        return results
+
+
+def toggle_target_active(target_id: int) -> Optional[bool]:
+    """Toggle targets.is_active between 1 and 0; return new active bool or None if missing."""
+    with _get_connection() as conn:
+        existing = conn.execute(
+            "SELECT is_active FROM targets WHERE id = ?",
+            (target_id,),
+        ).fetchone()
+        if not existing:
+            return None
+
+        new_state = 0 if existing["is_active"] else 1
+        conn.execute(
+            "UPDATE targets SET is_active = ? WHERE id = ?",
+            (new_state, target_id),
+        )
+        return bool(new_state)
+
+
+def delete_target(target_id: int) -> bool:
+    """Delete a target (and cascade its scan_runs and alerts); return True if deleted."""
+    with _get_connection() as conn:
+        cursor = conn.execute(
+            "DELETE FROM targets WHERE id = ?",
+            (target_id,),
+        )
+        return cursor.rowcount > 0
+
+
 def list_targets(active_only: bool = True) -> list[dict[str, Any]]:
     """List monitored targets, optionally filtering to active ones only."""
     with _get_connection() as conn:
@@ -262,6 +361,13 @@ def save_alerts(
             inserted_ids.append(int(cursor.lastrowid))
 
     return inserted_ids
+
+
+def count_alerts() -> int:
+    """Return total number of alerts stored across all targets."""
+    with _get_connection() as conn:
+        row = conn.execute("SELECT COUNT(*) AS total FROM alerts").fetchone()
+        return int(row["total"]) if row else 0
 
 
 def list_recent_alerts(limit: int = 20) -> list[dict[str, Any]]:
