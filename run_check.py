@@ -34,8 +34,8 @@ def _severity_style(severity: str | None) -> str:
 def main() -> None:
     console.rule("[bold cyan]Aegis Monitor — Milestone 1 Smoke Test[/bold cyan]")
 
-    init_db("aegis_monitor.db")
-    console.print("[green][+][/green] Initialized SQLite database ([bold]aegis_monitor.db[/bold]).")
+    active_db = init_db()
+    console.print(f"[green][+][/green] Initialized SQLite database ([bold]{active_db}[/bold]).")
 
     existing_targets = list_targets(active_only=False)
     matched = next(

@@ -7,7 +7,7 @@ import logging
 import signal
 import sys
 import threading
-from datetime import timedelta, timezone
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from rich.table import Table
 load_dotenv(_PROJECT_ROOT / ".env")
 
 from app.core.monitor import run_target_check
-from app.database.db import get_db_path, init_db, list_targets
+from app.database.db import init_db, list_targets
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -48,8 +48,8 @@ def _safe_run_single_target(target_id: int, notify: bool = True) -> dict[str, An
             summary["alerts_sent"],
         )
         return summary
-    except Exception as exc:
-        logger.exception("Scheduled check failed for target_id=%s: %s", target_id, exc)
+    except Exception:
+        logger.exception("Scheduled check failed for target_id=%s", target_id)
         return None
 
 
@@ -117,7 +117,7 @@ def start_background_scheduler(
     sync_minutes: int = 5,
 ) -> BackgroundScheduler:
     """Create, populate, and start a BackgroundScheduler for active targets."""
-    scheduler = BackgroundScheduler(timezone=timezone.utc)
+    scheduler = BackgroundScheduler(timezone=UTC)
     sync_target_jobs(scheduler, notify=notify)
     scheduler.add_job(
         sync_target_jobs,

@@ -7,18 +7,21 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import tempfile
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any
 from urllib.parse import urlencode, urlparse
 
+from apscheduler.schedulers import SchedulerNotRunningError
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from itsdangerous import BadData, URLSafeTimedSerializer
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from src.reporting.report_generator import ReportGenerator
 
@@ -124,7 +127,7 @@ def _get_authenticated_user(request: Request) -> str | None:
         return None
     try:
         payload = _get_serializer().loads(token, max_age=SESSION_MAX_AGE_SECONDS)
-    except (BadSignature, SignatureExpired, Exception):
+    except (BadData, ValueError, TypeError):
         return None
 
     if not isinstance(payload, dict):
@@ -189,7 +192,7 @@ def _sync_scheduler_if_running(request: Request) -> None:
     if scheduler is not None and getattr(scheduler, "running", False):
         try:
             sync_target_jobs(scheduler, notify=True)
-        except Exception as exc:
+        except (sqlite3.Error, SchedulerNotRunningError, LookupError, ValueError, RuntimeError) as exc:
             logger.warning("Failed to synchronize scheduler jobs: %s", exc)
 
 
@@ -438,7 +441,7 @@ def trigger_target_scan(request: Request, target_id: int) -> RedirectResponse:
     try:
         summary = run_target_check(target_id, notify=True)
     except Exception as exc:
-        logger.exception("Manual scan failed for target_id=%s: %s", target_id, exc)
+        logger.exception("Manual scan failed for target_id=%s", target_id)
         return _redirect_dashboard(
             f"Scan failed for '{target['name']}': {exc}",
             level="error",

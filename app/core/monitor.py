@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
@@ -16,7 +16,6 @@ from src.scanners.web_scanner import WebScanner
 
 from app.alerts.telegram import send_telegram_alert
 from app.database.db import (
-    get_db_path,
     get_latest_scan,
     get_target_by_id,
     mark_alert_sent,
@@ -39,7 +38,7 @@ HIGH_IMPACT_SENSITIVE_PATHS: dict[str, str] = {
 }
 
 
-def _parse_scan_payload(payload: Any) -> Optional[dict[str, Any]]:
+def _parse_scan_payload(payload: Any) -> dict[str, Any] | None:
     """Safely normalize a scan payload (None, JSON string, DB row, or dict) into a dict."""
     if not payload:
         return None
@@ -75,7 +74,7 @@ def _compute_is_up(scan_data: dict[str, Any]) -> int:
     return 1
 
 
-def _extract_ssl_days_left(scan_data: dict[str, Any]) -> Optional[int]:
+def _extract_ssl_days_left(scan_data: dict[str, Any]) -> int | None:
     if "ssl_days_left" in scan_data and scan_data["ssl_days_left"] is not None:
         return int(scan_data["ssl_days_left"])
     ssl_info = scan_data.get("ssl_tls")
@@ -84,7 +83,7 @@ def _extract_ssl_days_left(scan_data: dict[str, Any]) -> Optional[int]:
     return None
 
 
-def _extract_cors_severity(scan_data: dict[str, Any]) -> Optional[str]:
+def _extract_cors_severity(scan_data: dict[str, Any]) -> str | None:
     if scan_data.get("cors_severity"):
         return str(scan_data["cors_severity"])
     cors_info = scan_data.get("cors")
@@ -93,7 +92,7 @@ def _extract_cors_severity(scan_data: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _measure_response_time_ms(url: str, timeout: int = 10) -> Optional[int]:
+def _measure_response_time_ms(url: str, timeout: int = 10) -> int | None:
     """Measure single-request HTTP GET latency in milliseconds."""
     normalized_url = WebScanner._normalize_url(url)
     start = time.perf_counter()
@@ -104,14 +103,14 @@ def _measure_response_time_ms(url: str, timeout: int = 10) -> Optional[int]:
             allow_redirects=True,
             headers={"User-Agent": "AegisMonitor/0.1 (Uptime & Latency Probe)"},
         )
-        elapsed_ms = int(round((time.perf_counter() - start) * 1000))
+        elapsed_ms = round((time.perf_counter() - start) * 1000)
         return max(1, elapsed_ms)
     except requests.RequestException:
         return None
 
 
 def detect_drift(
-    previous_scan_json: Optional[str | dict[str, Any]],
+    previous_scan_json: str | dict[str, Any] | None,
     current_scan_data: str | dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Evaluate all 5 security drift and alert rules against previous and current scans."""
@@ -121,7 +120,7 @@ def detect_drift(
 
     prev = _parse_scan_payload(previous_scan_json)
     alerts: list[dict[str, Any]] = []
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     # 1. SITE_DOWN (Critical): is_up is 0 (unreachable or HTTP 5xx)
     curr_is_up = _compute_is_up(curr)
@@ -243,7 +242,7 @@ def detect_drift(
             prev_present = prev_headers_audit.get("present")
             curr_present = curr_headers_audit.get("present")
             if isinstance(prev_present, dict) and isinstance(curr_present, dict):
-                curr_present_lower = {h.lower() for h in curr_present.keys()}
+                curr_present_lower = {h.lower() for h in curr_present}
                 for header_name in sorted(prev_present.keys()):
                     if header_name.lower() not in curr_present_lower:
                         alerts.append(
@@ -298,7 +297,7 @@ def run_target_check(
         response_time_ms = None
 
     is_up = _compute_is_up(scan_data)
-    scanned_at = scan_data.get("scanned_at") or datetime.now(timezone.utc).isoformat()
+    scanned_at = scan_data.get("scanned_at") or datetime.now(UTC).isoformat()
 
     ssl_days_left = _extract_ssl_days_left(scan_data)
     cors_severity = _extract_cors_severity(scan_data)

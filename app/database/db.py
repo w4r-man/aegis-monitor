@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -16,7 +17,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(_PROJECT_ROOT / ".env")
 
 DEFAULT_DB_PATH: str = "aegis_monitor.db"
-_explicit_db_path: Optional[str] = None
+_explicit_db_path: str | None = None
 
 
 def get_db_path() -> str:
@@ -43,7 +44,7 @@ def _normalize_url(url: str) -> str:
 
 
 @contextmanager
-def _get_connection(db_path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+def _get_connection(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
     target_path = db_path or get_db_path()
     if target_path != ":memory:":
         parent_dir = os.path.dirname(os.path.abspath(target_path))
@@ -62,7 +63,7 @@ def _get_connection(db_path: Optional[str] = None) -> Iterator[sqlite3.Connectio
         conn.close()
 
 
-def init_db(db_path: Optional[str] = None) -> str:
+def init_db(db_path: str | None = None) -> str:
     """Initialize SQLite schema for targets, scan_runs, and alerts; return active DB path."""
     global _explicit_db_path
     if db_path is not None:
@@ -145,7 +146,7 @@ def add_target(name: str, url: str, check_interval_hours: int = 6) -> int:
         raise ValueError("check_interval_hours must be a positive integer.")
 
     normalized_url = _normalize_url(url)
-    created_at = datetime.now(timezone.utc).isoformat()
+    created_at = datetime.now(UTC).isoformat()
 
     with _get_connection() as conn:
         existing = conn.execute(
@@ -165,7 +166,7 @@ def add_target(name: str, url: str, check_interval_hours: int = 6) -> int:
         return int(cursor.lastrowid)
 
 
-def get_target_by_id(target_id: int) -> Optional[dict[str, Any]]:
+def get_target_by_id(target_id: int) -> dict[str, Any] | None:
     """Fetch a single target row by ID, or None if not found."""
     with _get_connection() as conn:
         row = conn.execute(
@@ -175,7 +176,7 @@ def get_target_by_id(target_id: int) -> Optional[dict[str, Any]]:
         return dict(row) if row else None
 
 
-def get_target_by_url(url: str) -> Optional[dict[str, Any]]:
+def get_target_by_url(url: str) -> dict[str, Any] | None:
     """Fetch a single target row by normalized URL, or None if not found."""
     normalized_url = _normalize_url(url)
     with _get_connection() as conn:
@@ -241,7 +242,7 @@ def get_targets_with_latest_scan() -> list[dict[str, Any]]:
         return results
 
 
-def toggle_target_active(target_id: int) -> Optional[bool]:
+def toggle_target_active(target_id: int) -> bool | None:
     """Toggle targets.is_active between 1 and 0; return new active bool or None if missing."""
     with _get_connection() as conn:
         existing = conn.execute(
@@ -294,7 +295,7 @@ def save_scan_run(
         if isinstance(raw_json, str)
         else json.dumps(raw_json, ensure_ascii=False)
     )
-    scanned_at = scan_summary.get("scanned_at") or datetime.now(timezone.utc).isoformat()
+    scanned_at = scan_summary.get("scanned_at") or datetime.now(UTC).isoformat()
     is_up = 1 if scan_summary.get("is_up") else 0
 
     with _get_connection() as conn:
@@ -330,7 +331,7 @@ def save_scan_run(
         return int(cursor.lastrowid)
 
 
-def get_latest_scan(target_id: int) -> Optional[dict[str, Any]]:
+def get_latest_scan(target_id: int) -> dict[str, Any] | None:
     """Retrieve the most recent scan_run for a target, or None if never scanned."""
     with _get_connection() as conn:
         row = conn.execute(
@@ -355,7 +356,7 @@ def save_alerts(
         return []
 
     inserted_ids: list[int] = []
-    default_created_at = datetime.now(timezone.utc).isoformat()
+    default_created_at = datetime.now(UTC).isoformat()
 
     with _get_connection() as conn:
         for alert in alerts_list:
@@ -418,13 +419,13 @@ def list_recent_alerts(limit: int = 20) -> list[dict[str, Any]]:
 def was_recently_alerted(
     target_id: int,
     alert_type: str,
-    hours: int | float = 24,
+    hours: float = 24,
 ) -> bool:
     """Return True if an alert of the same type for target_id was sent to Telegram within `hours`."""
     if hours <= 0:
         return False
 
-    cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    cutoff_iso = (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
     with _get_connection() as conn:
         row = conn.execute(
             """
