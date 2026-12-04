@@ -1,22 +1,29 @@
-"""FastAPI web dashboard routes and APScheduler lifecycle integration."""
+"""FastAPI web dashboard routes, session authentication, and APScheduler lifecycle."""
 
 from __future__ import annotations
 
 import html
 import json
 import logging
+import os
+import secrets
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 from urllib.parse import urlencode, urlparse
 
-from fastapi import FastAPI, Form, Request
+from dotenv import load_dotenv
+from fastapi import FastAPI, Form, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from src.reporting.report_generator import ReportGenerator
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(_PROJECT_ROOT / ".env")
 
 from app.core.monitor import SSL_EXPIRY_THRESHOLD_DAYS, run_target_check
 from app.core.scheduler import start_background_scheduler, sync_target_jobs
@@ -38,6 +45,16 @@ logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
+SESSION_COOKIE_NAME = "aegis_session"
+SESSION_MAX_AGE_SECONDS = 12 * 60 * 60  # 12 hours
+SESSION_SALT = "aegis-monitor-admin-session"
+
+PLACEHOLDER_PASSWORDS = {"", "your_admin_password_here", "change_this_strong_password"}
+PLACEHOLDER_SECRETS = {"", "your_random_session_secret_here", "changeme"}
+_EPHEMERAL_SESSION_SECRET = secrets.token_hex(32)
+
+PUBLIC_PATHS = {"/login", "/logout"}
+
 
 def _format_utc(iso_str: str | None) -> str:
     if not iso_str:
@@ -58,13 +75,83 @@ _jinja_env.filters["format_utc"] = _format_utc
 templates = Jinja2Templates(env=_jinja_env)
 
 
+def _get_admin_username() -> str:
+    return os.getenv("ADMIN_USERNAME", "").strip() or "admin"
+
+
+def _get_admin_password() -> str:
+    return os.getenv("ADMIN_PASSWORD", "").strip()
+
+
+def _is_admin_password_configured() -> bool:
+    return _get_admin_password() not in PLACEHOLDER_PASSWORDS
+
+
+def _get_session_secret() -> str:
+    configured = os.getenv("SESSION_SECRET", "").strip()
+    if configured in PLACEHOLDER_SECRETS:
+        return _EPHEMERAL_SESSION_SECRET
+    return configured
+
+
+def _get_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(_get_session_secret(), salt=SESSION_SALT)
+
+
+def _verify_credentials(username: str, password: str) -> bool:
+    expected_user = _get_admin_username()
+    expected_pass = _get_admin_password()
+
+    user_ok = secrets.compare_digest(
+        username.strip().encode("utf-8"),
+        expected_user.encode("utf-8"),
+    )
+    pass_ok = secrets.compare_digest(
+        password.encode("utf-8"),
+        expected_pass.encode("utf-8"),
+    )
+
+    if expected_pass in PLACEHOLDER_PASSWORDS:
+        return False
+    return user_ok and pass_ok
+
+
+def _get_authenticated_user(request: Request) -> str | None:
+    if not _is_admin_password_configured():
+        return None
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    try:
+        payload = _get_serializer().loads(token, max_age=SESSION_MAX_AGE_SECONDS)
+    except (BadSignature, SignatureExpired, Exception):
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+    cookie_user = str(payload.get("u") or "")
+    expected_user = _get_admin_username()
+    if secrets.compare_digest(cookie_user.encode("utf-8"), expected_user.encode("utf-8")):
+        return expected_user
+    return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize SQLite schema and manage the APScheduler background scheduler."""
-    init_db(get_db_path())
+    active_db = init_db(get_db_path())
+    if not _is_admin_password_configured():
+        logger.warning(
+            "ADMIN_PASSWORD is not set in .env! Dashboard login will remain locked until configured."
+        )
+    if os.getenv("SESSION_SECRET", "").strip() in PLACEHOLDER_SECRETS:
+        logger.warning(
+            "SESSION_SECRET is missing or placeholder in .env; using an ephemeral per-process secret."
+        )
+
     scheduler = start_background_scheduler(notify=True)
     app.state.scheduler = scheduler
-    logger.info("Aegis Monitor web dashboard started with background scheduler.")
+    logger.info("Aegis Monitor web dashboard started (db=%s).", active_db)
     try:
         yield
     finally:
@@ -78,6 +165,23 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def enforce_authentication(
+    request: Request,
+    call_next: Callable[[Request], Any],
+) -> Response:
+    """Redirect unauthenticated requests on protected routes to /login."""
+    if request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+
+    admin_user = _get_authenticated_user(request)
+    if admin_user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    request.state.admin_user = admin_user
+    return await call_next(request)
 
 
 def _sync_scheduler_if_running(request: Request) -> None:
@@ -140,6 +244,92 @@ def _classify_target_posture(target: dict[str, Any]) -> dict[str, str]:
     return {"badge_label": "Healthy", "badge_tone": "healthy"}
 
 
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request) -> Response:
+    if _get_authenticated_user(request) is not None:
+        return RedirectResponse(url="/", status_code=303)
+
+    flash_msg = request.query_params.get("msg", "").strip()
+    flash_level = request.query_params.get("level", "info").strip().lower()
+    if flash_level not in ("success", "warning", "error", "info"):
+        flash_level = "info"
+
+    return templates.TemplateResponse(
+        request,
+        "login.html",
+        context={
+            "flash_msg": flash_msg,
+            "flash_level": flash_level,
+            "password_configured": _is_admin_password_configured(),
+            "default_username": _get_admin_username(),
+        },
+    )
+
+
+@app.post("/login", response_class=HTMLResponse)
+def login_submit(
+    request: Request,
+    username: str = Form(""),
+    password: str = Form(""),
+) -> Response:
+    if not _is_admin_password_configured():
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            context={
+                "flash_msg": "Login is locked: set a strong ADMIN_PASSWORD in .env first.",
+                "flash_level": "error",
+                "password_configured": False,
+                "default_username": username.strip() or _get_admin_username(),
+            },
+            status_code=401,
+        )
+
+    if not _verify_credentials(username, password):
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            context={
+                "flash_msg": "Invalid administrator username or password.",
+                "flash_level": "error",
+                "password_configured": True,
+                "default_username": username.strip() or _get_admin_username(),
+            },
+            status_code=401,
+        )
+
+    token = _get_serializer().dumps({"u": _get_admin_username()})
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+
+    response = RedirectResponse(url="/", status_code=303)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return response
+
+
+@app.post("/logout")
+def logout_submit() -> RedirectResponse:
+    query = urlencode({"msg": "Signed out successfully.", "level": "info"})
+    response = RedirectResponse(url=f"/login?{query}", status_code=303)
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request) -> HTMLResponse:
     raw_targets = get_targets_with_latest_scan()
@@ -179,6 +369,7 @@ def dashboard(request: Request) -> HTMLResponse:
         flash_level = "info"
 
     context = {
+        "admin_user": getattr(request.state, "admin_user", _get_admin_username()),
         "targets": enriched_targets,
         "recent_alerts": recent_alerts,
         "stats": {

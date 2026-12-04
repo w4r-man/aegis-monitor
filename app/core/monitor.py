@@ -6,14 +6,17 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 import requests
+from dotenv import load_dotenv
 from src.scanners.api_js_scanner import ApiJsScanner
 from src.scanners.web_scanner import WebScanner
 
 from app.alerts.telegram import send_telegram_alert
 from app.database.db import (
+    get_db_path,
     get_latest_scan,
     get_target_by_id,
     mark_alert_sent,
@@ -21,6 +24,9 @@ from app.database.db import (
     save_scan_run,
     was_recently_alerted,
 )
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(_PROJECT_ROOT / ".env")
 
 logger = logging.getLogger(__name__)
 

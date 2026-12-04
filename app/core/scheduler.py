@@ -18,11 +18,14 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.schedulers.base import BaseScheduler
+from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
+load_dotenv(_PROJECT_ROOT / ".env")
+
 from app.core.monitor import run_target_check
-from app.database.db import init_db, list_targets
+from app.database.db import get_db_path, init_db, list_targets
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -182,8 +185,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--db",
-        default="aegis_monitor.db",
-        help="Path to SQLite database file (default: aegis_monitor.db).",
+        default=None,
+        help="Override SQLite database path (defaults to DB_PATH env var or aegis_monitor.db).",
     )
     args = parser.parse_args()
 
@@ -192,7 +195,8 @@ def main() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
-    init_db(args.db)
+    active_db = init_db(args.db)
+    logger.info("Using SQLite database: %s", active_db)
     notify = not args.no_notify
 
     if args.once:

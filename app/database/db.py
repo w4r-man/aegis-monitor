@@ -3,17 +3,34 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Iterator, Optional
 
-_db_path: str = "aegis_monitor.db"
+from dotenv import load_dotenv
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(_PROJECT_ROOT / ".env")
+
+DEFAULT_DB_PATH: str = "aegis_monitor.db"
+_explicit_db_path: Optional[str] = None
 
 
 def get_db_path() -> str:
-    """Return the currently configured SQLite database file path."""
-    return _db_path
+    """Return active SQLite database path (explicit init_db override -> DB_PATH env -> default)."""
+    if _explicit_db_path:
+        return _explicit_db_path
+    env_path = os.getenv("DB_PATH", "").strip()
+    return env_path or DEFAULT_DB_PATH
+
+
+def reset_db_path() -> None:
+    """Clear any explicit DB path override so DB_PATH env var / default is used."""
+    global _explicit_db_path
+    _explicit_db_path = None
 
 
 def _normalize_url(url: str) -> str:
@@ -27,7 +44,11 @@ def _normalize_url(url: str) -> str:
 
 @contextmanager
 def _get_connection(db_path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
-    target_path = db_path or _db_path
+    target_path = db_path or get_db_path()
+    if target_path != ":memory:":
+        parent_dir = os.path.dirname(os.path.abspath(target_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
     conn = sqlite3.connect(target_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -41,12 +62,15 @@ def _get_connection(db_path: Optional[str] = None) -> Iterator[sqlite3.Connectio
         conn.close()
 
 
-def init_db(db_path: str = "aegis_monitor.db") -> None:
-    """Initialize SQLite schema for targets, scan_runs, and alerts."""
-    global _db_path
-    _db_path = db_path
+def init_db(db_path: Optional[str] = None) -> str:
+    """Initialize SQLite schema for targets, scan_runs, and alerts; return active DB path."""
+    global _explicit_db_path
+    if db_path is not None:
+        _explicit_db_path = db_path
 
-    with _get_connection(db_path) as conn:
+    resolved_path = get_db_path()
+
+    with _get_connection(resolved_path) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS targets (
@@ -108,6 +132,8 @@ def init_db(db_path: str = "aegis_monitor.db") -> None:
             ON alerts(target_id, alert_type, sent_to_telegram, created_at DESC)
             """
         )
+
+    return resolved_path
 
 
 def add_target(name: str, url: str, check_interval_hours: int = 6) -> int:
