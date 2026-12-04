@@ -1,0 +1,277 @@
+"""SQLite database initialization and CRUD helpers for Aegis Monitor."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator, Optional
+
+_db_path: str = "aegis_monitor.db"
+
+
+def _normalize_url(url: str) -> str:
+    cleaned = url.strip()
+    if not cleaned:
+        raise ValueError("Target URL must not be empty.")
+    if not cleaned.startswith(("http://", "https://")):
+        cleaned = f"https://{cleaned}"
+    return cleaned
+
+
+@contextmanager
+def _get_connection(db_path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    target_path = db_path or _db_path
+    conn = sqlite3.connect(target_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db(db_path: str = "aegis_monitor.db") -> None:
+    """Initialize SQLite schema for targets, scan_runs, and alerts."""
+    global _db_path
+    _db_path = db_path
+
+    with _get_connection(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS targets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                check_interval_hours INTEGER DEFAULT 6,
+                is_active INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scan_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_id INTEGER NOT NULL,
+                scanned_at TEXT NOT NULL,
+                is_up INTEGER NOT NULL,
+                status_code INTEGER,
+                response_time_ms INTEGER,
+                ssl_days_left INTEGER,
+                missing_headers_count INTEGER,
+                cors_severity TEXT,
+                exposed_paths_count INTEGER,
+                raw_json TEXT NOT NULL,
+                FOREIGN KEY (target_id) REFERENCES targets(id) ON DELETE CASCADE
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_id INTEGER NOT NULL,
+                scan_run_id INTEGER NOT NULL,
+                severity TEXT NOT NULL,
+                alert_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                sent_to_telegram INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (target_id) REFERENCES targets(id) ON DELETE CASCADE,
+                FOREIGN KEY (scan_run_id) REFERENCES scan_runs(id) ON DELETE CASCADE
+            )
+            """
+        )
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scan_runs_target_id ON scan_runs(target_id, id DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at DESC, id DESC)"
+        )
+
+
+def add_target(name: str, url: str, check_interval_hours: int = 6) -> int:
+    """Add a monitored target (or return existing target ID if URL already exists)."""
+    cleaned_name = name.strip()
+    if not cleaned_name:
+        raise ValueError("Target name must not be empty.")
+    if check_interval_hours <= 0:
+        raise ValueError("check_interval_hours must be a positive integer.")
+
+    normalized_url = _normalize_url(url)
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    with _get_connection() as conn:
+        existing = conn.execute(
+            "SELECT id FROM targets WHERE url = ?",
+            (normalized_url,),
+        ).fetchone()
+        if existing:
+            return int(existing["id"])
+
+        cursor = conn.execute(
+            """
+            INSERT INTO targets (name, url, check_interval_hours, is_active, created_at)
+            VALUES (?, ?, ?, 1, ?)
+            """,
+            (cleaned_name, normalized_url, int(check_interval_hours), created_at),
+        )
+        return int(cursor.lastrowid)
+
+
+def get_target_by_id(target_id: int) -> Optional[dict[str, Any]]:
+    """Fetch a single target row by ID, or None if not found."""
+    with _get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM targets WHERE id = ?",
+            (target_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_targets(active_only: bool = True) -> list[dict[str, Any]]:
+    """List monitored targets, optionally filtering to active ones only."""
+    with _get_connection() as conn:
+        if active_only:
+            rows = conn.execute(
+                "SELECT * FROM targets WHERE is_active = 1 ORDER BY id ASC"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM targets ORDER BY id ASC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def save_scan_run(
+    target_id: int,
+    scan_summary: dict[str, Any],
+    raw_json: str | dict[str, Any],
+) -> int:
+    """Persist a completed scan run and return its scan_run ID."""
+    serialized_json = (
+        raw_json
+        if isinstance(raw_json, str)
+        else json.dumps(raw_json, ensure_ascii=False)
+    )
+    scanned_at = scan_summary.get("scanned_at") or datetime.now(timezone.utc).isoformat()
+    is_up = 1 if scan_summary.get("is_up") else 0
+
+    with _get_connection() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO scan_runs (
+                target_id,
+                scanned_at,
+                is_up,
+                status_code,
+                response_time_ms,
+                ssl_days_left,
+                missing_headers_count,
+                cors_severity,
+                exposed_paths_count,
+                raw_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                target_id,
+                scanned_at,
+                is_up,
+                scan_summary.get("status_code"),
+                scan_summary.get("response_time_ms"),
+                scan_summary.get("ssl_days_left"),
+                scan_summary.get("missing_headers_count"),
+                scan_summary.get("cors_severity"),
+                scan_summary.get("exposed_paths_count"),
+                serialized_json,
+            ),
+        )
+        return int(cursor.lastrowid)
+
+
+def get_latest_scan(target_id: int) -> Optional[dict[str, Any]]:
+    """Retrieve the most recent scan_run for a target, or None if never scanned."""
+    with _get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM scan_runs
+            WHERE target_id = ?
+            ORDER BY scanned_at DESC, id DESC
+            LIMIT 1
+            """,
+            (target_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def save_alerts(
+    target_id: int,
+    scan_run_id: int,
+    alerts_list: list[dict[str, Any]],
+) -> list[int]:
+    """Save generated alerts for a scan run and return their inserted IDs."""
+    if not alerts_list:
+        return []
+
+    inserted_ids: list[int] = []
+    default_created_at = datetime.now(timezone.utc).isoformat()
+
+    with _get_connection() as conn:
+        for alert in alerts_list:
+            created_at = alert.get("created_at") or default_created_at
+            sent_to_telegram = int(alert.get("sent_to_telegram", 0))
+            cursor = conn.execute(
+                """
+                INSERT INTO alerts (
+                    target_id,
+                    scan_run_id,
+                    severity,
+                    alert_type,
+                    message,
+                    sent_to_telegram,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    target_id,
+                    scan_run_id,
+                    alert["severity"],
+                    alert["alert_type"],
+                    alert["message"],
+                    sent_to_telegram,
+                    created_at,
+                ),
+            )
+            inserted_ids.append(int(cursor.lastrowid))
+
+    return inserted_ids
+
+
+def list_recent_alerts(limit: int = 20) -> list[dict[str, Any]]:
+    """Return the most recent alerts across targets, newest first."""
+    with _get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                a.*,
+                t.name AS target_name,
+                t.url AS target_url
+            FROM alerts a
+            JOIN targets t ON a.target_id = t.id
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        return [dict(row) for row in rows]
