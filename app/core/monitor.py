@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -11,13 +12,19 @@ import requests
 from src.scanners.api_js_scanner import ApiJsScanner
 from src.scanners.web_scanner import WebScanner
 
+from app.alerts.telegram import send_telegram_alert
 from app.database.db import (
     get_latest_scan,
     get_target_by_id,
+    mark_alert_sent,
     save_alerts,
     save_scan_run,
+    was_recently_alerted,
 )
 
+logger = logging.getLogger(__name__)
+
+ALERT_COOLDOWN_HOURS = 24
 SSL_EXPIRY_THRESHOLD_DAYS = 15
 
 HIGH_IMPACT_SENSITIVE_PATHS: dict[str, str] = {
@@ -248,7 +255,11 @@ def detect_drift(
     return alerts
 
 
-def run_target_check(target_id: int, timeout: int = 10) -> dict[str, Any]:
+def run_target_check(
+    target_id: int,
+    notify: bool = True,
+    timeout: int = 10,
+) -> dict[str, Any]:
     """Run passive security & uptime scan for a target, persist results, and evaluate drift."""
     target = get_target_by_id(target_id)
     if not target:
@@ -318,7 +329,29 @@ def run_target_check(target_id: int, timeout: int = 10) -> dict[str, Any]:
     scan_run_id = save_scan_run(target_id, scan_summary, raw_json_str)
 
     generated_alerts = detect_drift(previous_scan_json, scan_data)
-    save_alerts(target_id, scan_run_id, generated_alerts)
+    alert_ids = save_alerts(target_id, scan_run_id, generated_alerts)
+
+    alerts_sent = 0
+    for alert_id, alert in zip(alert_ids, generated_alerts):
+        alert["id"] = alert_id
+        alert["sent_to_telegram"] = 0
+        if not notify:
+            continue
+
+        alert_type = alert["alert_type"]
+        if was_recently_alerted(target_id, alert_type, hours=ALERT_COOLDOWN_HOURS):
+            logger.info(
+                "Cooldown active: skipping Telegram alert '%s' for '%s' (sent within %sh).",
+                alert_type,
+                target["name"],
+                ALERT_COOLDOWN_HOURS,
+            )
+            continue
+
+        if send_telegram_alert(target["name"], target_url, alert):
+            mark_alert_sent(alert_id)
+            alert["sent_to_telegram"] = 1
+            alerts_sent += 1
 
     return {
         "target_id": target_id,
@@ -334,5 +367,6 @@ def run_target_check(target_id: int, timeout: int = 10) -> dict[str, Any]:
         "cors_severity": cors_severity,
         "exposed_paths_count": exposed_paths_count,
         "alerts_generated": len(generated_alerts),
+        "alerts_sent": alerts_sent,
         "alerts": generated_alerts,
     }

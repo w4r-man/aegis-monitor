@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
 _db_path: str = "aegis_monitor.db"
@@ -96,6 +96,12 @@ def init_db(db_path: str = "aegis_monitor.db") -> None:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at DESC, id DESC)"
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_alerts_cooldown
+            ON alerts(target_id, alert_type, sent_to_telegram, created_at DESC)
+            """
         )
 
 
@@ -275,3 +281,39 @@ def list_recent_alerts(limit: int = 20) -> list[dict[str, Any]]:
             (int(limit),),
         ).fetchall()
         return [dict(row) for row in rows]
+
+
+def was_recently_alerted(
+    target_id: int,
+    alert_type: str,
+    hours: int | float = 24,
+) -> bool:
+    """Return True if an alert of the same type for target_id was sent to Telegram within `hours`."""
+    if hours <= 0:
+        return False
+
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    with _get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT 1
+            FROM alerts
+            WHERE target_id = ?
+              AND alert_type = ?
+              AND sent_to_telegram = 1
+              AND julianday(created_at) >= julianday(?)
+            LIMIT 1
+            """,
+            (target_id, alert_type, cutoff_iso),
+        ).fetchone()
+        return row is not None
+
+
+def mark_alert_sent(alert_id: int) -> bool:
+    """Mark an alert record as sent to Telegram (sent_to_telegram = 1)."""
+    with _get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE alerts SET sent_to_telegram = 1 WHERE id = ?",
+            (alert_id,),
+        )
+        return cursor.rowcount > 0
