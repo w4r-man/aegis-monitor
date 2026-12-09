@@ -11,3 +11,4 @@ You are assisting in building **Aegis Monitor**, a lightweight Web & API continu
    - What files were created or modified and how they connect.
    - Any edge cases handled.
    - The exact terminal command to test the milestone locally.
+   7. **Self-Review Gate:** Before finishing any task, run `./venv/bin/ruff check .` (fix all reported errors/warnings) and inspect your own diff for security issues (SQL injection, XSS, hardcoded secrets, missing auth checks). Report only after all checks pass.
