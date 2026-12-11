@@ -18,6 +18,7 @@ from app.alerts.telegram import send_telegram_alert
 from app.database.db import (
     get_latest_scan,
     get_target_by_id,
+    is_demo_mode,
     mark_alert_sent,
     save_alerts,
     save_scan_run,
@@ -336,11 +337,12 @@ def run_target_check(
     generated_alerts = detect_drift(previous_scan_json, scan_data)
     alert_ids = save_alerts(target_id, scan_run_id, generated_alerts)
 
+    effective_notify = notify and not is_demo_mode()
     alerts_sent = 0
     for alert_id, alert in zip(alert_ids, generated_alerts):
         alert["id"] = alert_id
         alert["sent_to_telegram"] = 0
-        if not notify:
+        if not effective_notify:
             continue
 
         alert_type = alert["alert_type"]

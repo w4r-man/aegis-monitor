@@ -17,7 +17,13 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(_PROJECT_ROOT / ".env")
 
 DEFAULT_DB_PATH: str = "aegis_monitor.db"
+DEMO_TRUTHY_VALUES: frozenset[str] = frozenset({"true", "1", "yes"})
 _explicit_db_path: str | None = None
+
+
+def is_demo_mode() -> bool:
+    """Return True when DEMO_MODE is enabled ('true', '1', or 'yes', case-insensitive)."""
+    return os.getenv("DEMO_MODE", "false").strip().lower() in DEMO_TRUTHY_VALUES
 
 
 def get_db_path() -> str:

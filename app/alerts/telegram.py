@@ -17,6 +17,8 @@ import requests
 import urllib3.util.connection as urllib3_connection
 from dotenv import load_dotenv
 
+from app.database.db import is_demo_mode
+
 logger = logging.getLogger(__name__)
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -118,6 +120,9 @@ def send_telegram_alert(
     timeout: int = 10,
 ) -> bool:
     """Send a formatted alert via Telegram Bot API; return True on HTTP 200, else False."""
+    if is_demo_mode():
+        return False
+
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     api_base = _resolve_api_base()

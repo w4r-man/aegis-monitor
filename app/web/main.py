@@ -9,6 +9,7 @@ import os
 import secrets
 import sqlite3
 import tempfile
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -40,7 +41,9 @@ from app.database.db import (
     get_target_by_url,
     get_targets_with_latest_scan,
     init_db,
+    is_demo_mode,
     list_recent_alerts,
+    list_targets,
     toggle_target_active,
 )
 
@@ -57,6 +60,15 @@ PLACEHOLDER_SECRETS = {"", "your_random_session_secret_here", "changeme"}
 _EPHEMERAL_SESSION_SECRET = secrets.token_hex(32)
 
 PUBLIC_PATHS = {"/login", "/logout"}
+MUTATING_HTTP_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+DEMO_USER = "demo"
+DEMO_READONLY_MESSAGE = "Read-only Live Demo: write and scan actions are disabled."
+DEMO_SEED_TARGETS: tuple[tuple[str, str], ...] = (
+    ("Example Baseline", "https://example.com"),
+    ("Expired TLS Demo", "https://expired.badssl.com"),
+    ("CORS Risk Demo", "https://httpbin.org"),
+)
 
 
 def _format_utc(iso_str: str | None) -> str:
@@ -120,6 +132,8 @@ def _verify_credentials(username: str, password: str) -> bool:
 
 
 def _get_authenticated_user(request: Request) -> str | None:
+    if is_demo_mode():
+        return DEMO_USER
     if not _is_admin_password_configured():
         return None
     token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -139,26 +153,78 @@ def _get_authenticated_user(request: Request) -> str | None:
     return None
 
 
+def _run_initial_demo_scans(
+    target_ids: list[int],
+    stop_event: threading.Event,
+) -> None:
+    for tid in target_ids:
+        if stop_event.is_set():
+            break
+        try:
+            run_target_check(tid, notify=False)
+        except Exception:
+            if not stop_event.is_set():
+                logger.exception("DEMO_MODE: initial background scan failed for target_id=%s", tid)
+
+
+def _seed_demo_targets_if_empty(stop_event: threading.Event) -> threading.Thread | None:
+    if list_targets(active_only=False):
+        return None
+
+    seeded_ids = [
+        add_target(name, url, check_interval_hours=6)
+        for name, url in DEMO_SEED_TARGETS
+    ]
+    logger.info(
+        "DEMO_MODE: seeded %d public demo targets; launching background baseline scans.",
+        len(seeded_ids),
+    )
+    thread = threading.Thread(
+        target=_run_initial_demo_scans,
+        args=(seeded_ids, stop_event),
+        name="aegis-demo-seed-scan",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize SQLite schema and manage the APScheduler background scheduler."""
     active_db = init_db(get_db_path())
-    if not _is_admin_password_configured():
-        logger.warning(
-            "ADMIN_PASSWORD is not set in .env! Dashboard login will remain locked until configured."
-        )
-    if os.getenv("SESSION_SECRET", "").strip() in PLACEHOLDER_SECRETS:
-        logger.warning(
-            "SESSION_SECRET is missing or placeholder in .env; using an ephemeral per-process secret."
-        )
+    demo_active = is_demo_mode()
+    demo_stop_event = threading.Event()
+    demo_seed_thread: threading.Thread | None = None
 
-    scheduler = start_background_scheduler(notify=True)
+    if demo_active:
+        logger.info("DEMO_MODE enabled: starting read-only live demo (Telegram alerts disabled).")
+        demo_seed_thread = _seed_demo_targets_if_empty(demo_stop_event)
+    else:
+        if not _is_admin_password_configured():
+            logger.warning(
+                "ADMIN_PASSWORD is not set in .env! Dashboard login will remain locked until configured."
+            )
+        if os.getenv("SESSION_SECRET", "").strip() in PLACEHOLDER_SECRETS:
+            logger.warning(
+                "SESSION_SECRET is missing or placeholder in .env; using an ephemeral per-process secret."
+            )
+
+    scheduler = start_background_scheduler(notify=not demo_active)
     app.state.scheduler = scheduler
-    logger.info("Aegis Monitor web dashboard started (db=%s).", active_db)
+    app.state.demo_seed_thread = demo_seed_thread
+    logger.info(
+        "Aegis Monitor web dashboard started (db=%s, demo_mode=%s).",
+        active_db,
+        demo_active,
+    )
     try:
         yield
     finally:
+        demo_stop_event.set()
         scheduler.shutdown(wait=False)
+        if demo_seed_thread is not None and demo_seed_thread.is_alive():
+            demo_seed_thread.join(timeout=1.0)
         logger.info("Aegis Monitor background scheduler stopped cleanly.")
 
 
@@ -175,7 +241,15 @@ async def enforce_authentication(
     request: Request,
     call_next: Callable[[Request], Any],
 ) -> Response:
-    """Redirect unauthenticated requests on protected routes to /login."""
+    """Enforce read-only demo guards or redirect unauthenticated requests to /login."""
+    if is_demo_mode():
+        request.state.admin_user = DEMO_USER
+        if request.url.path in PUBLIC_PATHS:
+            return RedirectResponse(url="/", status_code=303)
+        if request.method.upper() in MUTATING_HTTP_METHODS:
+            return _redirect_dashboard(DEMO_READONLY_MESSAGE, level="warning")
+        return await call_next(request)
+
     if request.url.path in PUBLIC_PATHS:
         return await call_next(request)
 
@@ -371,8 +445,10 @@ def dashboard(request: Request) -> HTMLResponse:
     if flash_level not in ("success", "warning", "error", "info"):
         flash_level = "info"
 
+    demo_active = is_demo_mode()
     context = {
-        "admin_user": getattr(request.state, "admin_user", _get_admin_username()),
+        "admin_user": DEMO_USER if demo_active else getattr(request.state, "admin_user", _get_admin_username()),
+        "demo_mode": demo_active,
         "targets": enriched_targets,
         "recent_alerts": recent_alerts,
         "stats": {
@@ -398,6 +474,9 @@ def create_target(
     url: str = Form(""),
     check_interval_hours: str = Form("6"),
 ) -> RedirectResponse:
+    if is_demo_mode():
+        return _redirect_dashboard(DEMO_READONLY_MESSAGE, level="warning")
+
     cleaned_name = name.strip()
     if not cleaned_name:
         return _redirect_dashboard("Target name must not be empty.", level="error")
@@ -434,6 +513,9 @@ def create_target(
 
 @app.post("/targets/{target_id}/scan")
 def trigger_target_scan(request: Request, target_id: int) -> RedirectResponse:
+    if is_demo_mode():
+        return _redirect_dashboard(DEMO_READONLY_MESSAGE, level="warning")
+
     target = get_target_by_id(target_id)
     if not target:
         return _redirect_dashboard(f"Target #{target_id} was not found.", level="error")
@@ -459,6 +541,9 @@ def trigger_target_scan(request: Request, target_id: int) -> RedirectResponse:
 
 @app.post("/targets/{target_id}/toggle")
 def toggle_target(request: Request, target_id: int) -> RedirectResponse:
+    if is_demo_mode():
+        return _redirect_dashboard(DEMO_READONLY_MESSAGE, level="warning")
+
     target = get_target_by_id(target_id)
     if not target:
         return _redirect_dashboard(f"Target #{target_id} was not found.", level="error")
@@ -474,6 +559,9 @@ def toggle_target(request: Request, target_id: int) -> RedirectResponse:
 
 @app.post("/targets/{target_id}/delete")
 def remove_target(request: Request, target_id: int) -> RedirectResponse:
+    if is_demo_mode():
+        return _redirect_dashboard(DEMO_READONLY_MESSAGE, level="warning")
+
     target = get_target_by_id(target_id)
     if not target:
         return _redirect_dashboard(f"Target #{target_id} was not found.", level="error")
@@ -535,9 +623,14 @@ def view_target_report(target_id: int) -> HTMLResponse:
 
     latest_scan = get_latest_scan(target_id)
     if not latest_scan:
+        detail_msg = (
+            f"Initial demo baseline scan for '{target['name']}' is currently in progress. Refresh in a few seconds."
+            if is_demo_mode()
+            else f"'{target['name']}' has not been scanned yet. Trigger 'Scan Now' from the dashboard first."
+        )
         return _not_found_html(
             "No Scan Report Available",
-            f"'{target['name']}' has not been scanned yet. Trigger 'Scan Now' from the dashboard first.",
+            detail_msg,
         )
 
     try:

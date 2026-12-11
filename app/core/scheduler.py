@@ -25,7 +25,7 @@ from rich.table import Table
 load_dotenv(_PROJECT_ROOT / ".env")
 
 from app.core.monitor import run_target_check
-from app.database.db import init_db, list_targets
+from app.database.db import init_db, is_demo_mode, list_targets
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -35,8 +35,9 @@ JOB_PREFIX = "target_check_"
 
 def _safe_run_single_target(target_id: int, notify: bool = True) -> dict[str, Any] | None:
     """Execute a scheduled check for one target without crashing the scheduler on failure."""
+    effective_notify = notify and not is_demo_mode()
     try:
-        summary = run_target_check(target_id, notify=notify)
+        summary = run_target_check(target_id, notify=effective_notify)
         logger.info(
             "Checked target #%s '%s' (%s): up=%s, status=%s, alerts_generated=%s, alerts_sent=%s",
             target_id,
@@ -117,13 +118,14 @@ def start_background_scheduler(
     sync_minutes: int = 5,
 ) -> BackgroundScheduler:
     """Create, populate, and start a BackgroundScheduler for active targets."""
+    effective_notify = notify and not is_demo_mode()
     scheduler = BackgroundScheduler(timezone=UTC)
-    sync_target_jobs(scheduler, notify=notify)
+    sync_target_jobs(scheduler, notify=effective_notify)
     scheduler.add_job(
         sync_target_jobs,
         trigger="interval",
         minutes=max(1, sync_minutes),
-        args=[scheduler, notify],
+        args=[scheduler, effective_notify],
         id="sync_active_targets",
         name="Sync active SQLite targets",
         replace_existing=True,

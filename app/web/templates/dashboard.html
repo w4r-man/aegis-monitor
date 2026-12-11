@@ -89,28 +89,49 @@
           </svg>
         </button>
 
-        <button
-          type="button"
-          onclick="document.getElementById('add-target-modal').showModal()"
-          class="inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-900 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
-        >
-          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M12 5v14M5 12h14"/>
-          </svg>
-          Add Target
-        </button>
-
-        <form method="post" action="/logout" class="inline">
+        {% if not demo_mode %}
           <button
-            type="submit"
-            class="inline-flex h-8 items-center rounded-md border border-[#e4e4e7] bg-white px-2.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-[#27272a] dark:bg-[#111113] dark:text-zinc-400 dark:hover:bg-[#18181b] dark:hover:text-zinc-100"
+            type="button"
+            onclick="document.getElementById('add-target-modal').showModal()"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-900 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
           >
-            Logout
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            Add Target
           </button>
-        </form>
+
+          <form method="post" action="/logout" class="inline">
+            <button
+              type="submit"
+              class="inline-flex h-8 items-center rounded-md border border-[#e4e4e7] bg-white px-2.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-[#27272a] dark:bg-[#111113] dark:text-zinc-400 dark:hover:bg-[#18181b] dark:hover:text-zinc-100"
+            >
+              Logout
+            </button>
+          </form>
+        {% endif %}
       </div>
     </div>
   </header>
+
+  {% if demo_mode %}
+    <div id="demo-mode-banner" class="border-b border-[#e4e4e7] bg-amber-500/[0.06] dark:border-[#27272a] dark:bg-amber-500/[0.08]">
+      <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6 lg:px-8">
+        <div class="flex items-center gap-2 text-zinc-800 dark:text-zinc-200">
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"></span>
+          <span>Live Read-Only Demo — Write actions are disabled. Self-host with Docker for full control.</span>
+        </div>
+        <a
+          href="https://github.com/w4r-man/aegis-monitor"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-zinc-900 underline underline-offset-4 transition-colors hover:text-zinc-600 dark:text-zinc-100 dark:hover:text-zinc-300"
+        >
+          github.com/w4r-man/aegis-monitor &rarr;
+        </a>
+      </div>
+    </div>
+  {% endif %}
 
   <main class="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
     <!-- Flash Feedback Bar -->
@@ -314,14 +335,16 @@
                   <!-- Single-Row Inline Actions -->
                   <td class="px-5 py-3 whitespace-nowrap text-right">
                     <div class="inline-flex items-center justify-end gap-1 whitespace-nowrap">
-                      <form method="post" action="/targets/{{ t.id }}/scan" class="js-scan-form inline">
-                        <button
-                          type="submit"
-                          class="js-scan-btn inline-flex h-7 items-center rounded border border-[#e4e4e7] bg-[#fafafa] px-2.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-200/70 disabled:cursor-wait disabled:opacity-50 dark:border-[#27272a] dark:bg-[#18181b] dark:text-zinc-200 dark:hover:bg-zinc-800"
-                        >
-                          Scan
-                        </button>
-                      </form>
+                      {% if not demo_mode %}
+                        <form method="post" action="/targets/{{ t.id }}/scan" class="js-scan-form inline">
+                          <button
+                            type="submit"
+                            class="js-scan-btn inline-flex h-7 items-center rounded border border-[#e4e4e7] bg-[#fafafa] px-2.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-200/70 disabled:cursor-wait disabled:opacity-50 dark:border-[#27272a] dark:bg-[#18181b] dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          >
+                            Scan
+                          </button>
+                        </form>
+                      {% endif %}
 
                       {% if t.latest_scan_id is not none %}
                         <a
@@ -334,30 +357,32 @@
                         </a>
                       {% else %}
                         <span
-                          title="Run an initial scan to generate a report"
+                          title="{% if demo_mode %}Initial demo baseline scan in progress{% else %}Run an initial scan to generate a report{% endif %}"
                           class="inline-flex h-7 cursor-not-allowed items-center rounded border border-[#e4e4e7]/60 px-2.5 text-xs text-zinc-400 dark:border-[#27272a]/60 dark:text-zinc-600"
                         >
                           Report
                         </span>
                       {% endif %}
 
-                      <form method="post" action="/targets/{{ t.id }}/toggle" class="inline">
-                        <button
-                          type="submit"
-                          class="inline-flex h-7 items-center rounded px-2 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-[#18181b] dark:hover:text-zinc-100"
-                        >
-                          {% if t.is_active %}Pause{% else %}Resume{% endif %}
-                        </button>
-                      </form>
+                      {% if not demo_mode %}
+                        <form method="post" action="/targets/{{ t.id }}/toggle" class="inline">
+                          <button
+                            type="submit"
+                            class="inline-flex h-7 items-center rounded px-2 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-[#18181b] dark:hover:text-zinc-100"
+                          >
+                            {% if t.is_active %}Pause{% else %}Resume{% endif %}
+                          </button>
+                        </form>
 
-                      <form method="post" action="/targets/{{ t.id }}/delete" class="js-delete-form inline" data-target-name="{{ t.name }}">
-                        <button
-                          type="submit"
-                          class="inline-flex h-7 items-center rounded px-2 text-xs font-medium text-zinc-500 transition-colors hover:bg-red-500/10 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-500/10 dark:hover:text-red-400"
-                        >
-                          Delete
-                        </button>
-                      </form>
+                        <form method="post" action="/targets/{{ t.id }}/delete" class="js-delete-form inline" data-target-name="{{ t.name }}">
+                          <button
+                            type="submit"
+                            class="inline-flex h-7 items-center rounded px-2 text-xs font-medium text-zinc-500 transition-colors hover:bg-red-500/10 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                          >
+                            Delete
+                          </button>
+                        </form>
+                      {% endif %}
                     </div>
                   </td>
                 </tr>
@@ -368,14 +393,22 @@
       {% else %}
         <div class="px-6 py-12 text-center">
           <p class="text-sm font-medium text-zinc-800 dark:text-zinc-200">No targets are currently monitored.</p>
-          <p class="mt-1 text-xs text-zinc-500">Register a web application, portal, or API endpoint to establish a passive security baseline.</p>
-          <button
-            type="button"
-            onclick="document.getElementById('add-target-modal').showModal()"
-            class="mt-4 inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
-          >
-            + Add Target
-          </button>
+          <p class="mt-1 text-xs text-zinc-500">
+            {% if demo_mode %}
+              Demo targets are initializing...
+            {% else %}
+              Register a web application, portal, or API endpoint to establish a passive security baseline.
+            {% endif %}
+          </p>
+          {% if not demo_mode %}
+            <button
+              type="button"
+              onclick="document.getElementById('add-target-modal').showModal()"
+              class="mt-4 inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
+            >
+              + Add Target
+            </button>
+          {% endif %}
         </div>
       {% endif %}
     </section>
@@ -387,7 +420,9 @@
           <h2 class="text-sm font-semibold text-zinc-950 dark:text-zinc-100">Recent Drift &amp; Posture Alerts</h2>
           <span class="font-mono text-[11px] text-zinc-500">Latest 20</span>
         </div>
-        <span class="hidden sm:inline text-xs text-zinc-500">24h Telegram deduplication active</span>
+        <span class="hidden sm:inline text-xs text-zinc-500">
+          {% if demo_mode %}Telegram delivery disabled in demo{% else %}24h Telegram deduplication active{% endif %}
+        </span>
       </div>
 
       {% if recent_alerts %}
@@ -465,6 +500,7 @@
     </section>
   </main>
 
+  {% if not demo_mode %}
   <!-- Add Target Modal -->
   <dialog id="add-target-modal" class="w-full max-w-md rounded-lg border border-[#e4e4e7] bg-white p-0 text-zinc-900 shadow-lg dark:border-[#27272a] dark:bg-[#111113] dark:text-zinc-100">
     <form method="post" action="/targets" class="p-5 space-y-4">
@@ -542,6 +578,7 @@
       </div>
     </form>
   </dialog>
+  {% endif %}
 
   <script>
     // Theme toggle persisted in localStorage
