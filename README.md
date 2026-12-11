@@ -10,6 +10,8 @@
 [![Docker Ready](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](./Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
+> **Live Demo (Read-Only):** https://aegis-monitor-demo.onrender.com
+
 **Aegis Monitor** wraps the [`aegis-audit`](https://github.com/w4r-man/aegis-audit) passive security auditing engine into a self-hosted continuous monitoring platform designed for schools, small-to-medium organizations, and web engineering teams. It combines scheduled passive security scans, HTTP uptime and latency probes, baseline **Security Drift** detection, deduplicated Telegram Bot notifications, and an authenticated FastAPI executive dashboard—without requiring heavy infrastructure like Redis, Celery, or PostgreSQL.
 
 ---
