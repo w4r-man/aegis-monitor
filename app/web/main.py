@@ -29,7 +29,13 @@ from src.reporting.report_generator import ReportGenerator
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(_PROJECT_ROOT / ".env")
 
-from app.core.monitor import SSL_EXPIRY_THRESHOLD_DAYS, run_target_check
+from app import __version__ as APP_VERSION
+from app.core.monitor import (
+    SSL_EXPIRY_THRESHOLD_DAYS,
+    compute_risk_assessment,
+    extract_waf_info,
+    run_target_check,
+)
 from app.core.scheduler import start_background_scheduler, sync_target_jobs
 from app.database.db import (
     add_target,
@@ -231,7 +237,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Aegis Monitor",
     description="Continuous Passive Web & API Security Monitoring Dashboard",
-    version="1.0.0",
+    version=APP_VERSION,
     lifespan=lifespan,
 )
 
@@ -293,12 +299,15 @@ def _validate_target_url(raw_url: str) -> str:
 
 
 def _classify_target_posture(target: dict[str, Any]) -> dict[str, str]:
-    """Classify target badge color: healthy (green), warning (yellow), danger (red), neutral."""
+    """Classify target badge color: healthy (green), warning (yellow), waf, danger (red), neutral."""
     if target.get("latest_scan_id") is None:
         return {"badge_label": "Pending Scan", "badge_tone": "neutral"}
 
     if not target.get("is_up"):
         return {"badge_label": "DOWN", "badge_tone": "danger"}
+
+    if target.get("waf_detected"):
+        return {"badge_label": "WAF / JS Challenge", "badge_tone": "waf"}
 
     cors_sev = str(target.get("cors_severity") or "").lower()
     ssl_days = target.get("ssl_days_left")
@@ -335,6 +344,7 @@ def login_page(request: Request) -> Response:
         request,
         "login.html",
         context={
+            "app_version": APP_VERSION,
             "flash_msg": flash_msg,
             "flash_level": flash_level,
             "password_configured": _is_admin_password_configured(),
@@ -354,6 +364,7 @@ def login_submit(
             request,
             "login.html",
             context={
+                "app_version": APP_VERSION,
                 "flash_msg": "Login is locked: set a strong ADMIN_PASSWORD in .env first.",
                 "flash_level": "error",
                 "password_configured": False,
@@ -367,6 +378,7 @@ def login_submit(
             request,
             "login.html",
             context={
+                "app_version": APP_VERSION,
                 "flash_msg": "Invalid administrator username or password.",
                 "flash_level": "error",
                 "password_configured": True,
@@ -447,6 +459,7 @@ def dashboard(request: Request) -> HTMLResponse:
 
     demo_active = is_demo_mode()
     context = {
+        "app_version": APP_VERSION,
         "admin_user": DEMO_USER if demo_active else getattr(request.state, "admin_user", _get_admin_username()),
         "demo_mode": demo_active,
         "targets": enriched_targets,
@@ -612,6 +625,70 @@ def _not_found_html(title: str, detail: str) -> HTMLResponse:
     return HTMLResponse(content=body, status_code=404)
 
 
+def _build_waf_report_banner(provider: str | None) -> str:
+    safe_provider = html.escape(provider or "WAF / JS Challenge")
+    return (
+        '<div class="waf-interstitial-notice" style="background:#fffbeb;border:1px solid #f59e0b;'
+        "border-left:4px solid #d97706;border-radius:8px;padding:14px 18px;margin-bottom:22px;"
+        'color:#78350f;">'
+        f'<div style="font-weight:700;font-size:14px;margin-bottom:4px;">'
+        f"WAF / Bot JS-Challenge Interstitial Detected &mdash; {safe_provider}"
+        "</div>"
+        '<div style="font-size:13px;line-height:1.5;">'
+        "The passive scanner received an automated bot-protection or JavaScript challenge page "
+        "rather than the origin web application. Missing security headers, cookie flags, and "
+        "JavaScript analysis in this report reflect the interstitial challenge page rather than "
+        "the underlying web application."
+        "</div>"
+        "</div>"
+    )
+
+
+def _render_enriched_report_html(scan_data: dict[str, Any], reporter: ReportGenerator) -> str:
+    report_payload = dict(scan_data)
+    assessment = compute_risk_assessment(report_payload)
+
+    existing_ai = report_payload.get("ai_analysis")
+    has_valid_ai = (
+        isinstance(existing_ai, dict)
+        and existing_ai.get("status") == "success"
+        and isinstance(existing_ai.get("analysis"), dict)
+        and existing_ai["analysis"].get("risk_score") not in (None, "N/A")
+    )
+    if not has_valid_ai:
+        report_payload["ai_analysis"] = {
+            "status": "success",
+            "model_used": "",
+            "analysis": {
+                "overall_risk": assessment["overall_risk"],
+                "risk_score": assessment["risk_score"],
+                "executive_summary": assessment["executive_summary"],
+                "findings": assessment["findings"],
+                "priority_actions": assessment["priority_actions"],
+            },
+        }
+
+    with tempfile.NamedTemporaryFile(mode="r+", suffix=".html", encoding="utf-8") as tmp:
+        reporter.generate_html(report_payload, tmp.name)
+        tmp.seek(0)
+        rendered_html = tmp.read()
+
+    waf_info = extract_waf_info(report_payload)
+    if waf_info["detected"]:
+        banner_html = _build_waf_report_banner(waf_info.get("provider"))
+        content_marker = '<div class="content">'
+        if content_marker in rendered_html:
+            rendered_html = rendered_html.replace(
+                content_marker,
+                f"{content_marker}\n      {banner_html}",
+                1,
+            )
+        elif "<body>" in rendered_html:
+            rendered_html = rendered_html.replace("<body>", f"<body>{banner_html}", 1)
+
+    return rendered_html
+
+
 @app.get("/targets/{target_id}/report", response_class=HTMLResponse)
 def view_target_report(target_id: int) -> HTMLResponse:
     target = get_target_by_id(target_id)
@@ -642,9 +719,6 @@ def view_target_report(target_id: int) -> HTMLResponse:
         )
 
     reporter = ReportGenerator()
-    with tempfile.NamedTemporaryFile(mode="r+", suffix=".html", encoding="utf-8") as tmp:
-        reporter.generate_html(scan_data, tmp.name)
-        tmp.seek(0)
-        rendered_html = tmp.read()
+    rendered_html = _render_enriched_report_html(scan_data, reporter)
 
     return HTMLResponse(content=rendered_html, status_code=200)

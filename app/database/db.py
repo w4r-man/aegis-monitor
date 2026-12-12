@@ -20,6 +20,13 @@ DEFAULT_DB_PATH: str = "aegis_monitor.db"
 DEMO_TRUTHY_VALUES: frozenset[str] = frozenset({"true", "1", "yes"})
 _explicit_db_path: str | None = None
 
+SCAN_RUNS_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("risk_score", "INTEGER"),
+    ("overall_risk", "TEXT"),
+    ("waf_detected", "INTEGER DEFAULT 0"),
+    ("waf_provider", "TEXT"),
+)
+
 
 def is_demo_mode() -> bool:
     """Return True when DEMO_MODE is enabled ('true', '1', or 'yes', case-insensitive)."""
@@ -69,6 +76,17 @@ def _get_connection(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _migrate_scan_runs_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently add v1.0.1+ columns to existing scan_runs tables without data loss."""
+    existing_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(scan_runs)").fetchall()
+    }
+    for col_name, col_def in SCAN_RUNS_COLUMN_MIGRATIONS:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE scan_runs ADD COLUMN {col_name} {col_def}")
+
+
 def init_db(db_path: str | None = None) -> str:
     """Initialize SQLite schema for targets, scan_runs, and alerts; return active DB path."""
     global _explicit_db_path
@@ -104,11 +122,16 @@ def init_db(db_path: str | None = None) -> str:
                 missing_headers_count INTEGER,
                 cors_severity TEXT,
                 exposed_paths_count INTEGER,
+                risk_score INTEGER,
+                overall_risk TEXT,
+                waf_detected INTEGER DEFAULT 0,
+                waf_provider TEXT,
                 raw_json TEXT NOT NULL,
                 FOREIGN KEY (target_id) REFERENCES targets(id) ON DELETE CASCADE
             )
             """
         )
+        _migrate_scan_runs_schema(conn)
 
         conn.execute(
             """
@@ -213,7 +236,11 @@ def get_targets_with_latest_scan() -> list[dict[str, Any]]:
                 s.ssl_days_left,
                 s.missing_headers_count,
                 s.cors_severity,
-                s.exposed_paths_count
+                s.exposed_paths_count,
+                s.risk_score,
+                s.overall_risk,
+                s.waf_detected,
+                s.waf_provider
             FROM targets t
             LEFT JOIN scan_runs s
               ON s.id = (
@@ -241,6 +268,10 @@ def get_targets_with_latest_scan() -> list[dict[str, Any]]:
                     "missing_headers_count": item["missing_headers_count"],
                     "cors_severity": item["cors_severity"],
                     "exposed_paths_count": item["exposed_paths_count"],
+                    "risk_score": item["risk_score"],
+                    "overall_risk": item["overall_risk"],
+                    "waf_detected": bool(item["waf_detected"]),
+                    "waf_provider": item["waf_provider"],
                 }
             else:
                 item["latest_scan"] = None
@@ -303,6 +334,7 @@ def save_scan_run(
     )
     scanned_at = scan_summary.get("scanned_at") or datetime.now(UTC).isoformat()
     is_up = 1 if scan_summary.get("is_up") else 0
+    waf_detected = 1 if scan_summary.get("waf_detected") else 0
 
     with _get_connection() as conn:
         cursor = conn.execute(
@@ -317,9 +349,13 @@ def save_scan_run(
                 missing_headers_count,
                 cors_severity,
                 exposed_paths_count,
+                risk_score,
+                overall_risk,
+                waf_detected,
+                waf_provider,
                 raw_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 target_id,
@@ -331,6 +367,10 @@ def save_scan_run(
                 scan_summary.get("missing_headers_count"),
                 scan_summary.get("cors_severity"),
                 scan_summary.get("exposed_paths_count"),
+                scan_summary.get("risk_score"),
+                scan_summary.get("overall_risk"),
+                waf_detected,
+                scan_summary.get("waf_provider"),
                 serialized_json,
             ),
         )
