@@ -11,7 +11,7 @@ import types
 import unittest
 from unittest.mock import MagicMock, patch
 
-if importlib.util.find_spec("src") is None:
+if "src" not in sys.modules and importlib.util.find_spec("src") is None:
     src_pkg = types.ModuleType("src")
     scanners_pkg = types.ModuleType("src.scanners")
     ws_mod = types.ModuleType("src.scanners.web_scanner")
@@ -243,8 +243,7 @@ class WafChallengeDetectionTests(unittest.TestCase):
 
 class MigrationAndReportIntegrationTests(unittest.TestCase):
     def test_v100_sqlite_migration_and_report_rendering(self) -> None:
-        self.assertEqual(__version__, "1.0.1")
-        self.assertEqual(app.version, "1.0.1")
+        self.assertEqual(app.version, __version__)
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, "legacy_v100.db")
@@ -355,7 +354,7 @@ class MigrationAndReportIntegrationTests(unittest.TestCase):
 
                 dash_resp = client.get("/")
                 self.assertEqual(dash_resp.status_code, 200)
-                self.assertIn("v1.0.1", dash_resp.text)
+                self.assertIn(f"v{__version__}", dash_resp.text)
                 self.assertIn("WAF / JS Challenge", dash_resp.text)
                 self.assertIn("JS Challenge (OpenResty/InfinityFree)", dash_resp.text)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import smtplib
 import threading
 import time
 from collections.abc import Mapping
@@ -17,14 +18,15 @@ from dotenv import load_dotenv
 from src.scanners.api_js_scanner import ApiJsScanner
 from src.scanners.web_scanner import WebScanner
 
-from app.alerts.telegram import send_telegram_alert
+from app.alerts.email import is_email_configured, send_email_alert
+from app.alerts.telegram import is_telegram_configured, send_telegram_alert
 from app.database.db import (
     get_latest_scan,
     get_target_by_id,
     is_demo_mode,
-    mark_alert_sent,
     save_alerts,
     save_scan_run,
+    update_alert_delivery,
     was_recently_alerted,
 )
 
@@ -672,6 +674,74 @@ def detect_drift(
     return alerts
 
 
+def dispatch_alert_channels(
+    target_name: str,
+    target_url: str,
+    alert: dict[str, Any],
+) -> dict[str, Any]:
+    """Independently dispatch Telegram and Email alerts so a failure in one never blocks the other."""
+    if is_demo_mode():
+        return {
+            "telegram_sent": False,
+            "email_sent": False,
+            "any_sent": False,
+            "delivery_status": "Cooldown / Local",
+        }
+
+    tg_configured = is_telegram_configured()
+    email_configured = is_email_configured()
+
+    telegram_sent = False
+    telegram_errored = False
+    try:
+        telegram_sent = bool(send_telegram_alert(target_name, target_url, alert))
+    except (requests.RequestException, OSError, ValueError, RuntimeError):
+        telegram_errored = True
+        logger.warning(
+            "Unexpected error during Telegram alert dispatch for '%s' (%s); continuing failover checks.",
+            target_name,
+            alert.get("alert_type", "UNKNOWN"),
+        )
+
+    email_sent = False
+    email_errored = False
+    try:
+        email_sent = bool(send_email_alert(target_name, target_url, alert))
+    except (smtplib.SMTPException, requests.RequestException, OSError, ValueError, RuntimeError):
+        email_errored = True
+        logger.warning(
+            "Unexpected error during Email alert dispatch for '%s' (%s).",
+            target_name,
+            alert.get("alert_type", "UNKNOWN"),
+        )
+
+    tg_attempted = tg_configured or telegram_errored
+    email_attempted = email_configured or email_errored
+
+    if telegram_sent and email_sent:
+        delivery_status = "Telegram + Email"
+    elif telegram_sent:
+        delivery_status = "Telegram Sent"
+    elif email_sent:
+        delivery_status = "Email Failover" if tg_attempted else "Email Sent"
+    elif tg_attempted or email_attempted:
+        logger.warning(
+            "All configured alert channels failed for '%s' (%s).",
+            target_name,
+            alert.get("alert_type", "UNKNOWN"),
+        )
+        delivery_status = "Delivery Failed"
+    else:
+        delivery_status = "Cooldown / Local"
+
+    return {
+        "telegram_sent": telegram_sent,
+        "email_sent": email_sent,
+        "any_sent": telegram_sent or email_sent,
+        "delivery_status": delivery_status,
+    }
+
+
 def run_target_check(
     target_id: int,
     notify: bool = True,
@@ -776,22 +846,45 @@ def run_target_check(
     for alert_id, alert in zip(alert_ids, generated_alerts):
         alert["id"] = alert_id
         alert["sent_to_telegram"] = 0
+        alert["sent_to_email"] = 0
+        alert["delivery_status"] = "Cooldown / Local"
+
         if not effective_notify:
+            update_alert_delivery(
+                alert_id,
+                sent_to_telegram=False,
+                sent_to_email=False,
+                delivery_status="Cooldown / Local",
+            )
             continue
 
         alert_type = alert["alert_type"]
         if was_recently_alerted(target_id, alert_type, hours=ALERT_COOLDOWN_HOURS):
             logger.info(
-                "Cooldown active: skipping Telegram alert '%s' for '%s' (sent within %sh).",
+                "Cooldown active: skipping alert notifications '%s' for '%s' (delivered within %sh).",
                 alert_type,
                 target["name"],
                 ALERT_COOLDOWN_HOURS,
             )
+            update_alert_delivery(
+                alert_id,
+                sent_to_telegram=False,
+                sent_to_email=False,
+                delivery_status="Cooldown / Local",
+            )
             continue
 
-        if send_telegram_alert(target["name"], target_url, alert):
-            mark_alert_sent(alert_id)
-            alert["sent_to_telegram"] = 1
+        dispatch_result = dispatch_alert_channels(target["name"], target_url, alert)
+        alert["sent_to_telegram"] = 1 if dispatch_result["telegram_sent"] else 0
+        alert["sent_to_email"] = 1 if dispatch_result["email_sent"] else 0
+        alert["delivery_status"] = dispatch_result["delivery_status"]
+        update_alert_delivery(
+            alert_id,
+            sent_to_telegram=dispatch_result["telegram_sent"],
+            sent_to_email=dispatch_result["email_sent"],
+            delivery_status=dispatch_result["delivery_status"],
+        )
+        if dispatch_result["any_sent"]:
             alerts_sent += 1
 
     return {

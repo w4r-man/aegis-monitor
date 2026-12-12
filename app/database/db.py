@@ -27,6 +27,11 @@ SCAN_RUNS_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("waf_provider", "TEXT"),
 )
 
+ALERTS_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("sent_to_email", "INTEGER DEFAULT 0"),
+    ("delivery_status", "TEXT"),
+)
+
 
 def is_demo_mode() -> bool:
     """Return True when DEMO_MODE is enabled ('true', '1', or 'yes', case-insensitive)."""
@@ -87,6 +92,17 @@ def _migrate_scan_runs_schema(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE scan_runs ADD COLUMN {col_name} {col_def}")
 
 
+def _migrate_alerts_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently add v1.0.2+ delivery columns to existing alerts tables without data loss."""
+    existing_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(alerts)").fetchall()
+    }
+    for col_name, col_def in ALERTS_COLUMN_MIGRATIONS:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE alerts ADD COLUMN {col_name} {col_def}")
+
+
 def init_db(db_path: str | None = None) -> str:
     """Initialize SQLite schema for targets, scan_runs, and alerts; return active DB path."""
     global _explicit_db_path
@@ -143,12 +159,15 @@ def init_db(db_path: str | None = None) -> str:
                 alert_type TEXT NOT NULL,
                 message TEXT NOT NULL,
                 sent_to_telegram INTEGER DEFAULT 0,
+                sent_to_email INTEGER DEFAULT 0,
+                delivery_status TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (target_id) REFERENCES targets(id) ON DELETE CASCADE,
                 FOREIGN KEY (scan_run_id) REFERENCES scan_runs(id) ON DELETE CASCADE
             )
             """
         )
+        _migrate_alerts_schema(conn)
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_scan_runs_target_id ON scan_runs(target_id, id DESC)"
@@ -408,6 +427,8 @@ def save_alerts(
         for alert in alerts_list:
             created_at = alert.get("created_at") or default_created_at
             sent_to_telegram = int(alert.get("sent_to_telegram", 0))
+            sent_to_email = int(alert.get("sent_to_email", 0))
+            delivery_status = alert.get("delivery_status")
             cursor = conn.execute(
                 """
                 INSERT INTO alerts (
@@ -417,9 +438,11 @@ def save_alerts(
                     alert_type,
                     message,
                     sent_to_telegram,
+                    sent_to_email,
+                    delivery_status,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     target_id,
@@ -428,6 +451,8 @@ def save_alerts(
                     alert["alert_type"],
                     alert["message"],
                     sent_to_telegram,
+                    sent_to_email,
+                    delivery_status,
                     created_at,
                 ),
             )
@@ -467,7 +492,7 @@ def was_recently_alerted(
     alert_type: str,
     hours: float = 24,
 ) -> bool:
-    """Return True if an alert of the same type for target_id was sent to Telegram within `hours`."""
+    """Return True if an alert of the same type for target_id was delivered via any channel within `hours`."""
     if hours <= 0:
         return False
 
@@ -479,7 +504,7 @@ def was_recently_alerted(
             FROM alerts
             WHERE target_id = ?
               AND alert_type = ?
-              AND sent_to_telegram = 1
+              AND (sent_to_telegram = 1 OR sent_to_email = 1)
               AND julianday(created_at) >= julianday(?)
             LIMIT 1
             """,
@@ -492,7 +517,39 @@ def mark_alert_sent(alert_id: int) -> bool:
     """Mark an alert record as sent to Telegram (sent_to_telegram = 1)."""
     with _get_connection() as conn:
         cursor = conn.execute(
-            "UPDATE alerts SET sent_to_telegram = 1 WHERE id = ?",
+            """
+            UPDATE alerts
+            SET sent_to_telegram = 1,
+                delivery_status = COALESCE(delivery_status, 'Telegram Sent')
+            WHERE id = ?
+            """,
             (alert_id,),
+        )
+        return cursor.rowcount > 0
+
+
+def update_alert_delivery(
+    alert_id: int,
+    *,
+    sent_to_telegram: bool = False,
+    sent_to_email: bool = False,
+    delivery_status: str = "Cooldown / Local",
+) -> bool:
+    """Persist per-channel delivery flags and delivery_status label for an alert record."""
+    with _get_connection() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE alerts
+            SET sent_to_telegram = ?,
+                sent_to_email = ?,
+                delivery_status = ?
+            WHERE id = ?
+            """,
+            (
+                1 if sent_to_telegram else 0,
+                1 if sent_to_email else 0,
+                delivery_status,
+                alert_id,
+            ),
         )
         return cursor.rowcount > 0

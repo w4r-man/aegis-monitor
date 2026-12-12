@@ -4,5 +4,7 @@ venv/
 *.db-journal
 data/
 __pycache__/
+.pytest_cache/
+.ruff_cache/
 *.pyc
 .DS_Store

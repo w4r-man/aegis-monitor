@@ -56,7 +56,7 @@
         </div>
         <div class="flex items-center gap-2.5 truncate">
           <span class="text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">Aegis Monitor</span>
-          <span class="rounded border border-[#e4e4e7] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:border-[#27272a] dark:bg-[#111113] dark:text-zinc-400">v{{ app_version or '1.0.1' }}</span>
+          <span class="rounded border border-[#e4e4e7] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:border-[#27272a] dark:bg-[#111113] dark:text-zinc-400">v{{ app_version or '1.0.2' }}</span>
           <span class="hidden sm:inline-block h-3.5 w-px bg-[#e4e4e7] dark:bg-[#27272a]" aria-hidden="true"></span>
           <span class="hidden sm:inline-flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
             <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
@@ -432,7 +432,7 @@
           <span class="font-mono text-[11px] text-zinc-500">Latest 20</span>
         </div>
         <span class="hidden sm:inline text-xs text-zinc-500">
-          {% if demo_mode %}Telegram delivery disabled in demo{% else %}24h Telegram deduplication active{% endif %}
+          {% if demo_mode %}Telegram &amp; Email delivery disabled in demo{% else %}24h dual-channel deduplication active{% endif %}
         </span>
       </div>
 
@@ -486,13 +486,24 @@
                     {{ alert.message }}
                   </td>
                   <td class="px-4 py-3 whitespace-nowrap font-mono text-[11px]">
-                    {% if alert.sent_to_telegram %}
+                    {% set deliv = alert.delivery_status or ('Telegram + Email' if (alert.sent_to_telegram and alert.sent_to_email) else ('Telegram Sent' if alert.sent_to_telegram else ('Email Sent' if alert.sent_to_email else 'Cooldown / Local'))) %}
+                    {% if deliv in ('Telegram + Email', 'Telegram Sent', 'Email Sent') %}
                       <span class="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                         <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                        Telegram Sent
+                        {{ deliv }}
+                      </span>
+                    {% elif deliv == 'Email Failover' %}
+                      <span class="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-400">
+                        <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
+                        Email Failover
+                      </span>
+                    {% elif deliv == 'Delivery Failed' %}
+                      <span class="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400">
+                        <span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>
+                        Delivery Failed
                       </span>
                     {% else %}
-                      <span class="text-zinc-500">Cooldown / Local</span>
+                      <span class="text-zinc-500">{{ deliv }}</span>
                     {% endif %}
                   </td>
                   <td class="px-5 py-3 whitespace-nowrap text-right font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">

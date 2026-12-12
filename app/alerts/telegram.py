@@ -113,6 +113,15 @@ def _build_proxies() -> dict[str, str] | None:
     }
 
 
+def is_telegram_configured() -> bool:
+    """Return True when non-placeholder Telegram bot credentials are configured."""
+    if is_demo_mode():
+        return False
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    return bot_token not in PLACEHOLDER_TOKENS and chat_id not in PLACEHOLDER_CHAT_IDS
+
+
 def send_telegram_alert(
     target_name: str,
     target_url: str,
