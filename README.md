@@ -28,6 +28,10 @@
 - **Telegram Bot Alerting with 24h Cooldown:** Sends HTML-escaped notifications to Telegram with a 24-hour per-target, per-alert-type deduplication window, scoped IPv4 (`AF_INET`) resolution, optional HTTP/SOCKS5 proxy support (`TELEGRAM_PROXY`), and optional custom relay URL (`TELEGRAM_API_BASE`).
 - **Per-Target Background Scheduling:** Embedded `APScheduler` job runner executes checks according to each target's configured interval (`1h`–`24h`) and dynamically syncs newly added, paused, or deleted targets.
 - **Executive Web Console & One-Click Audit Reports:** Responsive dark-slate FastAPI + Jinja2 + Tailwind CSS dashboard protected by constant-time (`secrets.compare_digest`) admin authentication and `itsdangerous` signed `HttpOnly` cookies, with instant HTML audit report rendering via `aegis-audit`'s `ReportGenerator`.
+- ## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for upcoming features including Domain/DNS security checks, PDF audit exports, and Phase 2 multi-tenant monitoring.
+
 
 ---
 
