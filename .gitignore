@@ -3,6 +3,7 @@ venv/
 *.db
 *.db-journal
 data/
+dist/
 __pycache__/
 .pytest_cache/
 .ruff_cache/

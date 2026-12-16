@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import html
 import json
 import logging
@@ -15,12 +16,17 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, urlsplit
 
 from apscheduler.schedulers import SchedulerNotRunningError
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -37,6 +43,11 @@ from app.core.monitor import (
     run_target_check,
 )
 from app.core.scheduler import start_background_scheduler, sync_target_jobs
+from app.core.url_safety import (
+    ALLOWED_URL_SCHEMES,
+    UnsafeTargetError,
+    validate_target_url,
+)
 from app.database.db import (
     add_target,
     count_alerts,
@@ -63,13 +74,37 @@ SESSION_SALT = "aegis-monitor-admin-session"
 
 PLACEHOLDER_PASSWORDS = {"", "your_admin_password_here", "change_this_strong_password"}
 PLACEHOLDER_SECRETS = {"", "your_random_session_secret_here", "changeme"}
+PLACEHOLDER_API_KEYS = {"", "your_aegis_api_key_here", "changeme"}
 _EPHEMERAL_SESSION_SECRET = secrets.token_hex(32)
 
 PUBLIC_PATHS = {"/login", "/logout"}
+API_PATH_PREFIX = "/api/v1/"
+EXTENSION_ORIGIN_PREFIXES = ("chrome-extension://", "moz-extension://")
 MUTATING_HTTP_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+MAX_TARGET_NAME_LENGTH = 120
+MAX_FLASH_MESSAGE_LENGTH = 300
+CSRF_REJECTED_DETAIL = "Cross-site request blocked: Origin does not match this Aegis Monitor host."
+
+BASE_SECURITY_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+DASHBOARD_CSP = "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+# Audit reports contain no scripts: block all script execution as XSS defense in depth.
+REPORT_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
 
 DEMO_USER = "demo"
 DEMO_READONLY_MESSAGE = "Read-only Live Demo: write and scan actions are disabled."
+DEMO_API_READONLY_DETAIL = "Read-only Live Demo: API target creation is disabled."
+API_DISABLED_DETAIL = (
+    "API access is disabled. Set AEGIS_API_KEY to enable extension integration."
+)
 DEMO_SEED_TARGETS: tuple[tuple[str, str], ...] = (
     ("Example Baseline", "https://example.com"),
     ("Expired TLS Demo", "https://expired.badssl.com"),
@@ -219,6 +254,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     scheduler = start_background_scheduler(notify=not demo_active)
     app.state.scheduler = scheduler
     app.state.demo_seed_thread = demo_seed_thread
+    app.state.stop_event = demo_stop_event
     logger.info(
         "Aegis Monitor web dashboard started (db=%s, demo_mode=%s).",
         active_db,
@@ -239,7 +275,90 @@ app = FastAPI(
     description="Continuous Passive Web & API Security Monitoring Dashboard",
     version=APP_VERSION,
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
+
+
+def _attach_extension_cors_headers(request: Request, response: Response) -> Response:
+    origin = request.headers.get("origin", "")
+    if origin.startswith(EXTENSION_ORIGIN_PREFIXES):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-API-Key"
+        response.headers["Vary"] = "Origin"
+    return response
+
+
+def _is_https_request(request: Request) -> bool:
+    """Return True when the request arrived over HTTPS directly or via a TLS-terminating proxy."""
+    if request.url.scheme.lower() == "https":
+        return True
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    if forwarded_proto and forwarded_proto.split(",", 1)[0].strip().lower() == "https":
+        return True
+    if request.headers.get("x-forwarded-ssl", "").strip().lower() == "on":
+        return True
+    forwarded = request.headers.get("forwarded", "")
+    if forwarded:
+        first_hop = forwarded.split(",", 1)[0]
+        for param in first_hop.split(";"):
+            key, _, val = param.partition("=")
+            if key.strip().lower() == "proto" and val.strip().strip('"').lower() == "https":
+                return True
+    return False
+
+
+def _is_same_origin_request(request: Request) -> bool:
+    """CSRF defense in depth: reject browser requests whose Origin/Referer host differs from ours."""
+    source = request.headers.get("origin")
+    if source is None:
+        source = request.headers.get("referer")
+        if not source:
+            # Non-browser clients send neither header; the SameSite=Lax session cookie still applies.
+            return True
+    if source.strip().lower() == "null":
+        return False
+    try:
+        source_netloc = urlsplit(source.strip()).netloc.lower()
+    except ValueError:
+        return False
+    if not source_netloc:
+        return False
+
+    allowed_hosts = {request.headers.get("host", ""), request.url.netloc}
+    forwarded_host = request.headers.get("x-forwarded-host", "")
+    if forwarded_host:
+        allowed_hosts.add(forwarded_host.split(",", 1)[0].strip())
+    return source_netloc in {host.lower() for host in allowed_hosts if host}
+
+
+def _apply_security_headers(response: Response) -> Response:
+    for header_name, header_value in BASE_SECURITY_HEADERS.items():
+        response.headers.setdefault(header_name, header_value)
+    if response.headers.get("content-type", "").startswith("text/html"):
+        response.headers.setdefault("Content-Security-Policy", DASHBOARD_CSP)
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> Response:
+    """Prevent internal stack traces, file paths, or secrets from leaking in HTTP error responses."""
+    logger.exception("Unhandled error on %s %s: %s", request.method, request.url.path, type(exc).__name__)
+    if request.url.path.startswith(API_PATH_PREFIX):
+        return _apply_security_headers(
+            _attach_extension_cors_headers(
+                request,
+                JSONResponse(status_code=500, content={"detail": "Internal server error."}),
+            )
+        )
+    resp = _not_found_html(
+        "Internal Server Error",
+        "An unexpected error occurred while processing your request.",
+    )
+    resp.status_code = 500
+    return _apply_security_headers(resp)
 
 
 @app.middleware("http")
@@ -247,14 +366,41 @@ async def enforce_authentication(
     request: Request,
     call_next: Callable[[Request], Any],
 ) -> Response:
-    """Enforce read-only demo guards or redirect unauthenticated requests to /login."""
+    """Apply auth / demo / CSRF guards, then attach baseline security headers to every response."""
+    response = await _dispatch_with_guards(request, call_next)
+    return _apply_security_headers(response)
+
+
+async def _dispatch_with_guards(
+    request: Request,
+    call_next: Callable[[Request], Any],
+) -> Response:
+    """Enforce read-only demo guards or redirect unauthenticated browser requests to /login."""
+    method = request.method.upper()
+    if request.url.path.startswith(API_PATH_PREFIX):
+        if method == "OPTIONS" and request.headers.get("origin", "").startswith(
+            EXTENSION_ORIGIN_PREFIXES
+        ):
+            return _attach_extension_cors_headers(request, Response(status_code=204))
+        if is_demo_mode() and method in MUTATING_HTTP_METHODS:
+            return _attach_extension_cors_headers(
+                request,
+                JSONResponse(status_code=403, content={"detail": DEMO_API_READONLY_DETAIL}),
+            )
+        api_response = await call_next(request)
+        return _attach_extension_cors_headers(request, api_response)
+
     if is_demo_mode():
         request.state.admin_user = DEMO_USER
         if request.url.path in PUBLIC_PATHS:
             return RedirectResponse(url="/", status_code=303)
-        if request.method.upper() in MUTATING_HTTP_METHODS:
+        if method in MUTATING_HTTP_METHODS:
             return _redirect_dashboard(DEMO_READONLY_MESSAGE, level="warning")
         return await call_next(request)
+
+    if method in MUTATING_HTTP_METHODS and not _is_same_origin_request(request):
+        logger.warning("Blocked cross-site %s %s request.", method, request.url.path)
+        return PlainTextResponse(CSRF_REJECTED_DETAIL, status_code=403)
 
     if request.url.path in PUBLIC_PATHS:
         return await call_next(request)
@@ -282,20 +428,26 @@ def _redirect_dashboard(message: str, level: str = "success") -> RedirectRespons
 
 
 def _validate_target_url(raw_url: str) -> str:
-    cleaned = raw_url.strip()
-    if not cleaned:
-        raise ValueError("Target URL is required.")
+    """Validate scheme allowlist + SSRF IP policy (raises UnsafeTargetError, a ValueError)."""
+    return validate_target_url(raw_url, resolve=True)
 
-    parsed = urlparse(cleaned)
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
-        raise ValueError("Target URL must explicitly use http:// or https://.")
-    if not parsed.hostname:
-        raise ValueError("Target URL must include a valid hostname.")
 
-    if parsed.path == "/" and not parsed.query and not parsed.fragment:
-        cleaned = cleaned.rstrip("/")
-    return cleaned
+def _safe_external_href(url: Any) -> str | None:
+    """Return the URL only if it is an http(s) link; never emit javascript:/data: hrefs."""
+    text = str(url or "").strip()
+    try:
+        scheme = urlsplit(text).scheme.lower()
+    except ValueError:
+        return None
+    return text if scheme in ALLOWED_URL_SCHEMES else None
+
+
+def _read_flash(request: Request) -> tuple[str, str]:
+    flash_msg = request.query_params.get("msg", "").strip()[:MAX_FLASH_MESSAGE_LENGTH]
+    flash_level = request.query_params.get("level", "info").strip().lower()
+    if flash_level not in ("success", "warning", "error", "info"):
+        flash_level = "info"
+    return flash_msg, flash_level
 
 
 def _classify_target_posture(target: dict[str, Any]) -> dict[str, str]:
@@ -335,10 +487,7 @@ def login_page(request: Request) -> Response:
     if _get_authenticated_user(request) is not None:
         return RedirectResponse(url="/", status_code=303)
 
-    flash_msg = request.query_params.get("msg", "").strip()
-    flash_level = request.query_params.get("level", "info").strip().lower()
-    if flash_level not in ("success", "warning", "error", "info"):
-        flash_level = "info"
+    flash_msg, flash_level = _read_flash(request)
 
     return templates.TemplateResponse(
         request,
@@ -359,6 +508,10 @@ def login_submit(
     username: str = Form(""),
     password: str = Form(""),
 ) -> Response:
+    if is_demo_mode():
+        return RedirectResponse(url="/", status_code=303)
+
+    safe_default_user = username.strip()[:MAX_TARGET_NAME_LENGTH] or _get_admin_username()
     if not _is_admin_password_configured():
         return templates.TemplateResponse(
             request,
@@ -368,7 +521,7 @@ def login_submit(
                 "flash_msg": "Login is locked: set a strong ADMIN_PASSWORD in .env first.",
                 "flash_level": "error",
                 "password_configured": False,
-                "default_username": username.strip() or _get_admin_username(),
+                "default_username": safe_default_user,
             },
             status_code=401,
         )
@@ -382,16 +535,12 @@ def login_submit(
                 "flash_msg": "Invalid administrator username or password.",
                 "flash_level": "error",
                 "password_configured": True,
-                "default_username": username.strip() or _get_admin_username(),
+                "default_username": safe_default_user,
             },
             status_code=401,
         )
 
     token = _get_serializer().dumps({"u": _get_admin_username()})
-    is_https = (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "").lower() == "https"
-    )
 
     response = RedirectResponse(url="/", status_code=303)
     response.set_cookie(
@@ -400,14 +549,16 @@ def login_submit(
         max_age=SESSION_MAX_AGE_SECONDS,
         httponly=True,
         samesite="lax",
-        secure=is_https,
+        secure=_is_https_request(request),
         path="/",
     )
     return response
 
 
 @app.post("/logout")
-def logout_submit() -> RedirectResponse:
+def logout_submit(request: Request) -> RedirectResponse:
+    if is_demo_mode():
+        return _redirect_dashboard(DEMO_READONLY_MESSAGE, level="warning")
     query = urlencode({"msg": "Signed out successfully.", "level": "info"})
     response = RedirectResponse(url=f"/login?{query}", status_code=303)
     response.delete_cookie(
@@ -415,6 +566,7 @@ def logout_submit() -> RedirectResponse:
         path="/",
         httponly=True,
         samesite="lax",
+        secure=_is_https_request(request),
     )
     return response
 
@@ -433,6 +585,7 @@ def dashboard(request: Request) -> HTMLResponse:
     for item in raw_targets:
         enriched = dict(item)
         enriched.update(_classify_target_posture(enriched))
+        enriched["href"] = _safe_external_href(enriched.get("url"))
         enriched_targets.append(enriched)
 
         if enriched.get("is_active"):
@@ -452,10 +605,7 @@ def dashboard(request: Request) -> HTMLResponse:
     recent_alerts = list_recent_alerts(limit=20)
     total_alerts = count_alerts()
 
-    flash_msg = request.query_params.get("msg", "").strip()
-    flash_level = request.query_params.get("level", "info").strip().lower()
-    if flash_level not in ("success", "warning", "error", "info"):
-        flash_level = "info"
+    flash_msg, flash_level = _read_flash(request)
 
     demo_active = is_demo_mode()
     context = {
@@ -493,6 +643,11 @@ def create_target(
     cleaned_name = name.strip()
     if not cleaned_name:
         return _redirect_dashboard("Target name must not be empty.", level="error")
+    if len(cleaned_name) > MAX_TARGET_NAME_LENGTH:
+        return _redirect_dashboard(
+            f"Target name must be at most {MAX_TARGET_NAME_LENGTH} characters.",
+            level="error",
+        )
 
     try:
         validated_url = _validate_target_url(url)
@@ -535,10 +690,16 @@ def trigger_target_scan(request: Request, target_id: int) -> RedirectResponse:
 
     try:
         summary = run_target_check(target_id, notify=True)
-    except Exception as exc:
+    except UnsafeTargetError as exc:
+        logger.warning("Manual scan blocked by SSRF policy for target_id=%s: %s", target_id, exc)
+        return _redirect_dashboard(
+            f"Scan blocked for '{target['name']}': {exc}",
+            level="error",
+        )
+    except Exception:
         logger.exception("Manual scan failed for target_id=%s", target_id)
         return _redirect_dashboard(
-            f"Scan failed for '{target['name']}': {exc}",
+            f"Scan failed for '{target['name']}'. Check the server logs for details.",
             level="error",
         )
 
@@ -721,4 +882,151 @@ def view_target_report(target_id: int) -> HTMLResponse:
     reporter = ReportGenerator()
     rendered_html = _render_enriched_report_html(scan_data, reporter)
 
-    return HTMLResponse(content=rendered_html, status_code=200)
+    response = HTMLResponse(content=rendered_html, status_code=200)
+    response.headers["Content-Security-Policy"] = REPORT_CSP
+    return response
+
+
+def _get_configured_api_key() -> str:
+    raw_key = os.getenv("AEGIS_API_KEY", "").strip()
+    if raw_key in PLACEHOLDER_API_KEYS:
+        return ""
+    return raw_key
+
+
+def _run_background_api_scan(target_id: int, stop_event: threading.Event | None) -> None:
+    if stop_event is not None and stop_event.is_set():
+        return
+    try:
+        run_target_check(target_id, notify=not is_demo_mode())
+    except Exception:
+        if stop_event is None or not stop_event.is_set():
+            logger.exception("Initial background API scan failed for target_id=%s", target_id)
+
+
+def _trigger_initial_api_scan(request: Request, target_id: int) -> threading.Thread:
+    stop_event = getattr(request.app.state, "stop_event", None)
+    thread = threading.Thread(
+        target=_run_background_api_scan,
+        args=(target_id, stop_event),
+        name=f"aegis-api-initial-scan-{target_id}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+@app.get("/api/v1/health", response_class=JSONResponse)
+def api_health() -> JSONResponse:
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "version": APP_VERSION,
+            "demo_mode": is_demo_mode(),
+        },
+    )
+
+
+@app.post("/api/v1/targets", response_class=JSONResponse)
+async def api_create_target(request: Request) -> JSONResponse:
+    if is_demo_mode():
+        return JSONResponse(
+            status_code=403,
+            content={"detail": DEMO_API_READONLY_DETAIL},
+        )
+
+    configured_key = _get_configured_api_key()
+    if not configured_key:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": API_DISABLED_DETAIL},
+        )
+
+    provided_key = (request.headers.get("X-API-Key") or "").strip()
+    key_valid = hmac.compare_digest(
+        provided_key.encode("utf-8"),
+        configured_key.encode("utf-8"),
+    )
+    if not provided_key or not key_valid:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Invalid or missing X-API-Key header."},
+        )
+
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Request body must be valid JSON."},
+        )
+
+    if not isinstance(body, dict):
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Request body must be a JSON object."},
+        )
+
+    raw_url = str(body.get("url") or "").strip()
+    try:
+        validated_url = _validate_target_url(raw_url)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": str(exc)},
+        )
+
+    raw_name = str(body.get("name") or "").strip()
+    if len(raw_name) > MAX_TARGET_NAME_LENGTH:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": f"name must be at most {MAX_TARGET_NAME_LENGTH} characters."},
+        )
+    cleaned_name = raw_name or (urlparse(validated_url).hostname or validated_url)[:MAX_TARGET_NAME_LENGTH]
+
+    raw_interval = body.get("interval_hours", body.get("check_interval_hours", 6))
+    if isinstance(raw_interval, bool):
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "interval_hours must be an integer between 1 and 720."},
+        )
+    try:
+        interval = int(raw_interval)
+        if interval < 1 or interval > 720:
+            raise ValueError
+    except (TypeError, ValueError):
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "interval_hours must be an integer between 1 and 720."},
+        )
+
+    try:
+        existing = get_target_by_url(validated_url)
+        if existing is not None:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": f"Target URL '{validated_url}' is already monitored.",
+                    "target": existing,
+                },
+            )
+
+        target_id = add_target(cleaned_name, validated_url, check_interval_hours=interval)
+        _sync_scheduler_if_running(request)
+        _trigger_initial_api_scan(request, target_id)
+        created_target = get_target_by_id(target_id)
+    except sqlite3.Error:
+        logger.exception("Database error in POST /api/v1/targets for url=%s", validated_url)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal database error while registering target."},
+        )
+
+    return JSONResponse(
+        status_code=201,
+        content={
+            "status": "created",
+            "target": created_target,
+        },
+    )

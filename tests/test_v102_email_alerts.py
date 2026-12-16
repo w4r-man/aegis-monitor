@@ -86,9 +86,8 @@ SAMPLE_ALERT = {
 
 
 class DualChannelAlertingTests(unittest.TestCase):
-    def test_version_bumped_to_102(self) -> None:
-        self.assertEqual(__version__, "1.0.2")
-        self.assertEqual(app.version, "1.0.2")
+    def test_version_sync_between_package_and_fastapi(self) -> None:
+        self.assertEqual(app.version, __version__)
 
     def test_both_telegram_and_email_succeed_and_respect_cooldown(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,7 +216,7 @@ class DualChannelAlertingTests(unittest.TestCase):
                     )
                     dash = client.get("/")
                     self.assertEqual(dash.status_code, 200)
-                    self.assertIn("v1.0.2", dash.text)
+                    self.assertIn(f"v{__version__}", dash.text)
                     self.assertIn("Email Failover", dash.text)
 
     def test_email_fails_while_telegram_succeeds_independently(self) -> None:

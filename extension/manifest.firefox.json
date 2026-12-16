@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Aegis Monitor Companion",
+  "version": "1.1.0",
+  "description": "Passive local HTTP header, cookie, and CORS posture inspector with one-click enrollment into self-hosted Aegis Monitor.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Aegis Monitor Companion",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "scripts": [
+      "analyzer.js",
+      "background.js"
+    ]
+  },
+  "permissions": [
+    "webRequest",
+    "cookies",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "aegis-monitor@w4r-man.github.io",
+      "strict_min_version": "109.0"
+    }
+  }
+}

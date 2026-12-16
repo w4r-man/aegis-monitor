@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aegis Monitor Companion</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M12 3L4 6.5V12c0 5 3.5 8.2 8 9.5 4.5-1.3 8-4.5 8-9.5V6.5L12 3z"/>
+            <path d="M9.5 12l1.8 1.8 3.7-3.7"/>
+          </svg>
+        </div>
+        <span class="brand-title">Aegis Monitor</span>
+        <span class="version-tag">v1.1.0</span>
+      </div>
+      <button type="button" id="settings-toggle" class="icon-btn" title="Extension Settings" aria-label="Toggle Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </button>
+    </header>
+
+    <!-- Collapsible Settings Drawer -->
+    <section id="settings-panel" class="settings-panel hidden" aria-label="Aegis Instance Settings">
+      <div class="settings-header">
+        <span class="section-label">Self-Hosted Instance Connection</span>
+      </div>
+      <div class="field">
+        <label for="instance-url">Aegis Monitor URL</label>
+        <input id="instance-url" type="url" placeholder="https://aegis.example.com" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="api-key">API Key (AEGIS_API_KEY)</label>
+        <input id="api-key" type="password" placeholder="Paste your X-API-Key secret" autocomplete="off">
+      </div>
+      <p class="settings-hint">
+        Passive inspection runs 100% locally. Network calls only occur when you click <strong>+ Monitor in Aegis</strong>.
+      </p>
+      <div class="settings-actions">
+        <button type="button" id="save-settings-btn" class="btn btn-primary">Save Settings</button>
+        <span id="settings-status" class="inline-note"></span>
+      </div>
+    </section>
+
+    <!-- Unsupported Page State (chrome://, about:, etc.) -->
+    <section id="unsupported-state" class="notice-card hidden">
+      <p class="notice-title">Non-HTTP Tab</p>
+      <p class="notice-sub">Navigate to an <code>http://</code> or <code>https://</code> site to inspect headers and cookies passively.</p>
+    </section>
+
+    <!-- Main Inspection View -->
+    <main id="inspection-view">
+      <!-- Target Telemetry Strip -->
+      <section class="target-strip">
+        <div class="target-meta">
+          <div id="target-domain" class="target-domain">&mdash;</div>
+          <div class="target-sub">
+            <span id="target-status" class="mono-tag">HTTP &mdash;</span>
+            <button type="button" id="reload-tab-btn" class="link-btn hidden">Reload tab to capture headers</button>
+          </div>
+        </div>
+        <div class="risk-box">
+          <div id="risk-score" class="risk-score">&mdash;</div>
+          <span id="risk-pill" class="risk-pill risk-na">N/A</span>
+        </div>
+      </section>
+
+      <!-- Section Tabs -->
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="headers" role="tab">Headers</button>
+        <button type="button" class="tab" data-tab="cookies" role="tab">Cookies</button>
+        <button type="button" class="tab" data-tab="cors" role="tab">CORS / Info</button>
+      </nav>
+
+      <!-- Tab Panels -->
+      <section id="panel-headers" class="tab-panel"></section>
+      <section id="panel-cookies" class="tab-panel hidden"></section>
+      <section id="panel-cors" class="tab-panel hidden"></section>
+
+      <!-- Inline Feedback Banner -->
+      <div id="action-feedback" class="feedback hidden"></div>
+
+      <!-- Footer Action Bar -->
+      <footer class="action-bar">
+        <button type="button" id="copy-summary-btn" class="btn btn-secondary">Copy Summary</button>
+        <button type="button" id="monitor-btn" class="btn btn-primary">+ Monitor in Aegis</button>
+      </footer>
+    </main>
+  </div>
+
+  <script src="analyzer.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

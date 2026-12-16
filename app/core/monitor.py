@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import smtplib
+import sys
 import threading
 import time
 from collections.abc import Mapping
@@ -20,6 +21,13 @@ from src.scanners.web_scanner import WebScanner
 
 from app.alerts.email import is_email_configured, send_email_alert
 from app.alerts.telegram import is_telegram_configured, send_telegram_alert
+from app.core.url_safety import (
+    UnsafeTargetError,
+    build_guarded_session,
+    harden_session,
+    install_socket_guard,
+    validate_target_url,
+)
 from app.database.db import (
     get_latest_scan,
     get_target_by_id,
@@ -100,6 +108,34 @@ _CF_ACCESS_DENIED_RE = re.compile(
 )
 
 _probe_tls = threading.local()
+_ORIG_REQUESTS_GET = requests.get
+
+SCANNER_USER_AGENT = "AegisAudit/0.1 (Security Scanner)"
+
+# Pin aegis-audit's raw TLS certificate probe (socket.create_connection) to validated public IPs.
+install_socket_guard(sys.modules.get(WebScanner.__module__))
+
+
+def _harden_scanner(scanner: Any) -> Any:
+    """Apply SSRF-guarded transport (IP pinning + per-redirect validation) to a scanner session."""
+    session = getattr(scanner, "session", None)
+    if isinstance(session, requests.Session):
+        harden_session(session)
+    return scanner
+
+
+def _probe_get(url: str, timeout: int) -> requests.Response:
+    """Perform a single SSRF-guarded GET (every redirect hop is IP-validated before connecting)."""
+    if requests.get is not _ORIG_REQUESTS_GET:
+        # Preserve unit-test mocks that patch app.core.monitor.requests.get directly.
+        return requests.get(
+            url,
+            timeout=timeout,
+            allow_redirects=True,
+            headers={"User-Agent": SCANNER_USER_AGENT},
+        )
+    with build_guarded_session(SCANNER_USER_AGENT) as session:
+        return session.get(url, timeout=timeout, allow_redirects=True)
 
 
 def _parse_scan_payload(payload: Any) -> dict[str, Any] | None:
@@ -510,12 +546,7 @@ def _measure_response_time_ms(url: str, timeout: int = 10) -> int | None:
     _probe_tls.waf_result = None
     start = time.perf_counter()
     try:
-        response = requests.get(
-            normalized_url,
-            timeout=timeout,
-            allow_redirects=True,
-            headers={"User-Agent": "AegisAudit/0.1 (Security Scanner)"},
-        )
+        response = _probe_get(normalized_url, timeout)
         elapsed_ms = round((time.perf_counter() - start) * 1000)
         _probe_tls.waf_result = detect_waf_challenge(response.headers, response.text)
         return max(1, elapsed_ms)
@@ -756,28 +787,40 @@ def run_target_check(
     previous_scan_json = previous_scan["raw_json"] if previous_scan else None
 
     target_url = target["url"]
+    # SSRF pre-flight: refuse to scan non-http(s) or non-public targets (e.g. legacy DB rows).
+    validate_target_url(target_url, resolve=True)
+
     _probe_tls.waf_result = None
     response_time_ms = _measure_response_time_ms(target_url, timeout=timeout)
     probe_waf_result = getattr(_probe_tls, "waf_result", None)
 
-    web_scanner = WebScanner(target_url, timeout=timeout)
+    web_scanner = _harden_scanner(WebScanner(target_url, timeout=timeout))
     scan_data = web_scanner.run()
 
     reachable = bool(scan_data.get("reachable"))
     status_code = scan_data.get("status_code")
 
     if reachable:
-        if response_time_ms is None:
-            response_time_ms = _measure_response_time_ms(
-                scan_data.get("final_url") or target_url,
-                timeout=timeout,
+        effective_url = str(scan_data.get("final_url") or target_url)
+        try:
+            validate_target_url(effective_url, resolve=True)
+        except UnsafeTargetError as exc:
+            logger.warning("Blocked unsafe final_url '%s' during scan: %s", effective_url, exc)
+            scan_data["api_js_audit"] = {"error": f"Blocked by SSRF policy: {exc}"}
+        else:
+            if response_time_ms is None:
+                response_time_ms = _measure_response_time_ms(
+                    effective_url,
+                    timeout=timeout,
+                )
+                probe_waf_result = getattr(_probe_tls, "waf_result", None)
+            api_js_scanner = _harden_scanner(
+                ApiJsScanner(
+                    effective_url,
+                    timeout=timeout,
+                )
             )
-            probe_waf_result = getattr(_probe_tls, "waf_result", None)
-        api_js_scanner = ApiJsScanner(
-            scan_data.get("final_url") or target_url,
-            timeout=timeout,
-        )
-        scan_data["api_js_audit"] = api_js_scanner.run()
+            scan_data["api_js_audit"] = api_js_scanner.run()
     else:
         response_time_ms = None
         probe_waf_result = {"detected": False, "provider": None}

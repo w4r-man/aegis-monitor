@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 from dotenv import load_dotenv
@@ -146,6 +147,11 @@ def build_alert_email_content(
     safe_severity = html.escape(severity)
     safe_details = html.escape(details)
     safe_time = html.escape(timestamp)
+    url_cell = (
+        f'<a href="{safe_url}" style="color:#18181b;">{safe_url}</a>'
+        if urlsplit(clean_url).scheme.lower() in ("http", "https")
+        else safe_url
+    )
 
     html_body = f"""<!DOCTYPE html>
 <html lang="en">
@@ -165,7 +171,7 @@ def build_alert_email_content(
         </tr>
         <tr>
           <td style="padding:6px 0;color:#71717a;font-weight:600;">URL</td>
-          <td style="padding:6px 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"><a href="{safe_url}" style="color:#18181b;">{safe_url}</a></td>
+          <td style="padding:6px 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">{url_cell}</td>
         </tr>
         <tr>
           <td style="padding:6px 0;color:#71717a;font-weight:600;">Alert Rule</td>

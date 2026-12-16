@@ -21,15 +21,15 @@ DEMO_TRUTHY_VALUES: frozenset[str] = frozenset({"true", "1", "yes"})
 _explicit_db_path: str | None = None
 
 SCAN_RUNS_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
-    ("risk_score", "INTEGER"),
-    ("overall_risk", "TEXT"),
-    ("waf_detected", "INTEGER DEFAULT 0"),
-    ("waf_provider", "TEXT"),
+    ("risk_score", "ALTER TABLE scan_runs ADD COLUMN risk_score INTEGER"),
+    ("overall_risk", "ALTER TABLE scan_runs ADD COLUMN overall_risk TEXT"),
+    ("waf_detected", "ALTER TABLE scan_runs ADD COLUMN waf_detected INTEGER DEFAULT 0"),
+    ("waf_provider", "ALTER TABLE scan_runs ADD COLUMN waf_provider TEXT"),
 )
 
 ALERTS_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
-    ("sent_to_email", "INTEGER DEFAULT 0"),
-    ("delivery_status", "TEXT"),
+    ("sent_to_email", "ALTER TABLE alerts ADD COLUMN sent_to_email INTEGER DEFAULT 0"),
+    ("delivery_status", "ALTER TABLE alerts ADD COLUMN delivery_status TEXT"),
 )
 
 
@@ -52,11 +52,27 @@ def reset_db_path() -> None:
     _explicit_db_path = None
 
 
+_FORBIDDEN_SCHEME_PREFIXES: tuple[str, ...] = (
+    "file:",
+    "ftp:",
+    "gopher:",
+    "javascript:",
+    "data:",
+    "vbscript:",
+    "mailto:",
+)
+
+
 def _normalize_url(url: str) -> str:
     cleaned = url.strip()
     if not cleaned:
         raise ValueError("Target URL must not be empty.")
-    if not cleaned.startswith(("http://", "https://")):
+    lowered = cleaned.lower()
+    if lowered.startswith(_FORBIDDEN_SCHEME_PREFIXES):
+        raise ValueError("Target URL must explicitly use http:// or https://.")
+    if "://" in cleaned and not lowered.startswith(("http://", "https://")):
+        raise ValueError("Target URL must explicitly use http:// or https://.")
+    if not lowered.startswith(("http://", "https://")):
         cleaned = f"https://{cleaned}"
     return cleaned
 
@@ -87,9 +103,9 @@ def _migrate_scan_runs_schema(conn: sqlite3.Connection) -> None:
         str(row["name"])
         for row in conn.execute("PRAGMA table_info(scan_runs)").fetchall()
     }
-    for col_name, col_def in SCAN_RUNS_COLUMN_MIGRATIONS:
+    for col_name, ddl_sql in SCAN_RUNS_COLUMN_MIGRATIONS:
         if col_name not in existing_cols:
-            conn.execute(f"ALTER TABLE scan_runs ADD COLUMN {col_name} {col_def}")
+            conn.execute(ddl_sql)
 
 
 def _migrate_alerts_schema(conn: sqlite3.Connection) -> None:
@@ -98,9 +114,9 @@ def _migrate_alerts_schema(conn: sqlite3.Connection) -> None:
         str(row["name"])
         for row in conn.execute("PRAGMA table_info(alerts)").fetchall()
     }
-    for col_name, col_def in ALERTS_COLUMN_MIGRATIONS:
+    for col_name, ddl_sql in ALERTS_COLUMN_MIGRATIONS:
         if col_name not in existing_cols:
-            conn.execute(f"ALTER TABLE alerts ADD COLUMN {col_name} {col_def}")
+            conn.execute(ddl_sql)
 
 
 def init_db(db_path: str | None = None) -> str:

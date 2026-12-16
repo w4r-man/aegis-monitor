@@ -25,6 +25,7 @@ from rich.table import Table
 load_dotenv(_PROJECT_ROOT / ".env")
 
 from app.core.monitor import run_target_check
+from app.core.url_safety import UnsafeTargetError
 from app.database.db import init_db, is_demo_mode, list_targets
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,9 @@ def _safe_run_single_target(target_id: int, notify: bool = True) -> dict[str, An
             summary["alerts_sent"],
         )
         return summary
+    except UnsafeTargetError as exc:
+        logger.warning("Scheduled check skipped for target_id=%s (SSRF policy): %s", target_id, exc)
+        return None
     except Exception:
         logger.exception("Scheduled check failed for target_id=%s", target_id)
         return None

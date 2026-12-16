@@ -56,7 +56,7 @@
         </div>
         <div class="flex items-center gap-2.5 truncate">
           <span class="text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">Aegis Monitor</span>
-          <span class="rounded border border-[#e4e4e7] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:border-[#27272a] dark:bg-[#111113] dark:text-zinc-400">v{{ app_version or '1.0.2' }}</span>
+          <span class="rounded border border-[#e4e4e7] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:border-[#27272a] dark:bg-[#111113] dark:text-zinc-400">v{{ app_version or '1.1.0' }}</span>
           <span class="hidden sm:inline-block h-3.5 w-px bg-[#e4e4e7] dark:bg-[#27272a]" aria-hidden="true"></span>
           <span class="hidden sm:inline-flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
             <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
@@ -246,7 +246,11 @@
                       {% endif %}
                     </div>
                     <div class="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                      <a href="{{ t.url }}" target="_blank" rel="noopener noreferrer" class="truncate max-w-[260px] text-zinc-600 underline-offset-2 hover:text-zinc-950 hover:underline dark:text-zinc-400 dark:hover:text-zinc-100">{{ t.url }}</a>
+                      {% if t.href %}
+                        <a href="{{ t.href }}" target="_blank" rel="noopener noreferrer" class="truncate max-w-[260px] text-zinc-600 underline-offset-2 hover:text-zinc-950 hover:underline dark:text-zinc-400 dark:hover:text-zinc-100">{{ t.url }}</a>
+                      {% else %}
+                        <span class="truncate max-w-[260px] text-zinc-600 dark:text-zinc-400">{{ t.url }}</span>
+                      {% endif %}
                       <span class="text-zinc-300 dark:text-zinc-700">/</span>
                       <span>{{ t.check_interval_hours }}h</span>
                     </div>
