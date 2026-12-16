@@ -18,9 +18,9 @@ Aegis Monitor is designed to bridge the gap between basic uptime pingers and hea
 ## In Progress
 
 ### v1.1.0 — Companion Browser Extension & API
-- [ ] Cross-browser Manifest V3 extension (Chrome & Firefox) for local, privacy-first header, cookie, and CORS inspection
-- [ ] Authenticated `POST /api/v1/targets` endpoint for one-click target onboarding directly from the browser
-- [ ] Zero-dependency build packager for Chrome and Mozilla Add-ons (AMO)
+- [x] Cross-browser Manifest V3 extension (Chrome & Firefox) for local, privacy-first header, cookie, and CORS inspection
+- [x] Authenticated `POST /api/v1/targets` endpoint for one-click target onboarding directly from the browser
+- [x] Zero-dependency build packager for Chrome and Mozilla Add-ons (AMO)
 
 ---
 
